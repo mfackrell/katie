@@ -9,7 +9,6 @@ import vm from 'node:vm';
 import {createNativeWipCheckpointer} from '../scripts/benchmark/native-wip-checkpoint.mjs';
 import {captureRecoveryEvidence,recoveryCompletedEvidence,prepareRecovery,recoveryRefs,recordedRefs,unrecordedRunStart,validateRecoveryRecords,loadRecoveryDiagnostics} from '../scripts/benchmark/native-wip-recovery.mjs';
 import {checkpointEvidenceStore,checkpointEvidenceDigest} from '../scripts/benchmark/native-checkpoint-evidence.mjs';
-import {classifyTask4aRecoveryHistory} from '../scripts/benchmark/ordinary-native-authority.mjs';
 import {NATIVE_RUN_POLICY,nativeCapacityFunctionAbsent} from '../scripts/benchmark/native-run-policy.mjs';
 import {protectedGitConfig} from '../scripts/benchmark/native-trust-boundary.mjs';
 import {worktreeEvidence,sanitizeEvidence} from '../scripts/benchmark/native-execution-evidence.mjs';
@@ -20,15 +19,15 @@ import {readVerificationResult,boundVerificationResult,verificationInconclusive}
 const host=readFileSync(new URL('../scripts/benchmark/native-development-host.mjs',import.meta.url),'utf8');
 const between=(from,to)=>{const start=host.indexOf(from),end=host.indexOf(to,start);assert.ok(start>=0&&end>start,'the host has the statements from '+from);assert.equal(host.indexOf(from,start+1),-1,from+' occurs once');return host.slice(start,end);};
 const line=start=>{const found=host.split('\n').filter(text=>text.startsWith(start));assert.equal(found.length,1,'one host statement starts with '+start);return found[0]+'\n';};
-const position=between('const granted=ordinary?','if(providerExecution&&proof.recovery){');
+const position=between("const granted=await db.rpc('developer_run_position'",'// Source restoration is nonbillable');
 const grant=between('const issueOrdinaryGrant=async()=>{','const grantId=');
 // The checkpointer of the host with its own options, the save before every model request, and the discard after a turn.
 const checkpointing=line('const snapshot=label=>')+between('const wip=createNativeWipCheckpointer({','// From here on the run has its checkpointer:');
 const saveDiagnostics=between('const saveDiagnostics=()=>{',"snapshot('initial');saveDiagnostics();");
-const afterTurn=line("  child=null;phaseEvidence.outcome=outcome;snapshot('after-'+phase);")+line('  if(planGated&&!reviewing)discardRefused(phase);')+'  saveDiagnostics();\n  preserveWip();\n';
+const afterTurn=line("  child=null;phaseEvidence.outcome=outcome;snapshot('after-'+phase);")+line('  if(!reviewing)discardRefused(phase);')+'  saveDiagnostics();\n  preserveWip();\n';
 assert.ok(host.includes(afterTurn),'the discard stands between the end of a turn and the saving of its work');
 const commit=between('const commitCandidate=(label)=>{',"const sockdir=join(root,'sock')");
-const verification=between(' const related=planGated',' // Ordinary projects use verified lifecycle checkpoints');
+const verification=between(' let passedHead=wipContext.baseSha',' // The restored checkpoint was recorded under another approval');
 const instructions=line("  if(supplied)writeFileSync(join(root,'review-findings.txt')");
 
 const plain=value=>JSON.parse(JSON.stringify(value));
@@ -72,8 +71,8 @@ function fixture(t){
 // The state of the host once its checkpointer exists, for one run.
 function hostState(f,run,extra={}){
  const identity=f.identity(run),context={process:{env:{RUNNER_TEMP:f.root,PATH:process.env.PATH,GITHUB_RUN_ID:run,GITHUB_RUN_ATTEMPT:'1'},cwd:()=>f.workspace},boundary:{root:f.workspace},requestFile:f.requestFile,root:f.root,join,execFileSync,rmSync,writeFileSync,
-  worktreeEvidence,sanitizeEvidence,diagnosticSecrets:['synthetic-secret-value'],verificationFirstCapability:null,forecastRules:false,diagnostics:{taskId:f.taskId,runId:run,completed:false,phases:[],snapshots:[],scope:[]},saveDiagnostics:()=>{},planGated:true,
-  createNativeWipCheckpointer,wipContext:f.context,project:f.project,ordinary:true,providerExecution:false,proof:{taskId:f.taskId,projectId:f.project.id,approvalId:identity.approvalId},executionEpoch:identity.executionEpoch,
+  worktreeEvidence,sanitizeEvidence,diagnosticSecrets:['synthetic-secret-value'],diagnostics:{taskId:f.taskId,runId:run,completed:false,phases:[],snapshots:[],scope:[]},saveDiagnostics:()=>{},
+  createNativeWipCheckpointer,wipContext:f.context,project:f.project,ordinary:true,proof:{taskId:f.taskId,projectId:f.project.id,approvalId:identity.approvalId},executionEpoch:identity.executionEpoch,
   grantId:identity.grantId,recovery:null,activeWipPhase:null,trustedCheckpointSha:f.start,lastCompleted:{checkpointSha:f.start},checkpointBranch:'agent/issue-829-'+run+'-1',capacityObservations:[],capacityCompletedStages:new Set(),
   git:(...args)=>f.git(...args),console:{log:text=>context.log.push(text)},log:[],denied:message=>{throw Error('NATIVE_HOST_DENIED: '+message);},
   protectedGitConfig,NATIVE_RUN_POLICY,existsSync,readFileSync,mkdtempSync,cpSync,retainedVisualEvidence:null,gatewayFailure:null,readVerificationResult:()=>null,boundVerificationResult:()=>null,...extra};
@@ -116,8 +115,6 @@ test('a refused change in the middle of a turn is left out of the saved work, is
  assert.equal(f.git('show',h.diagnostics.wipCheckpoint.checkpointSha+':lib/shared.ts'),'trusted shared');assert.equal(readFileSync(join(f.workspace,'lib/shared.ts'),'utf8'),'changed for a moment');
  // A file inside the approved paths is still read and still refused when it holds a secret.
  f.file('app/pilot/page.tsx','synthetic-secret-value');assert.throws(()=>h.request('implementation'),/NATIVE_WIP_CHECKPOINT_DENIED/);assert.equal(f.refs().length,1);
- // A run without a delivery plan keeps its earlier rule: the first misplaced file ends it.
- f.file('app/pilot/page.tsx','half done');const other=hostState(f,'202',{planGated:false});assert.throws(()=>other.request('implementation'),/NATIVE_WIP_CHECKPOINT_DENIED/);
 });
 
 test('the next repair turn is told what was put back, a review is not, and the saved record keeps the original findings',t=>{
@@ -146,9 +143,8 @@ test('a discard that fails approves nothing: the refused file is not saved and t
  assert.deepEqual([h.diagnostics.wipFailure,h.diagnostics.discardFailure],[undefined,'[REDACTED] tool failed']);
  assert.deepEqual(files(f,h.diagnostics.wipCheckpoint.checkpointSha),['README.md','app/pilot/page.tsx','lib/shared.ts']);
  assert.throws(()=>h.candidate('candidate'),/NATIVE_PROJECT_SCOPE_FAILED/);assert.equal(f.command(f.remote,'for-each-ref','--format=%(refname)','refs/heads/agent'),'');
- // A review writes nothing, and a run without a delivery plan keeps its earlier rules.
- const calls=[],other=hostState(f,'202',{planGated:false,execFileSync:(command,args,options)=>{calls.push(args);return execFileSync(command,args,options);}});
- rmSync(join(f.workspace,'lib/helper.ts'));other.turn('implementation');hostState(f,'203',{execFileSync:(command,args,options)=>{calls.push(args);return execFileSync(command,args,options);}}).turn('review',true);
+ // A review writes nothing.
+ const calls=[];rmSync(join(f.workspace,'lib/helper.ts'));hostState(f,'203',{execFileSync:(command,args,options)=>{calls.push(args);return execFileSync(command,args,options);}}).turn('review',true);
  assert.ok(!calls.some(args=>args.includes('--discard-refused')));
 });
 
@@ -193,8 +189,6 @@ test('under a plan, new files that the tests of a candidate leave behind are no 
  // However many there are: this list holds more than a megabyte of names.
  const many=hostState(f,'203',{trustedCheckpointSha:sha,spawn:verifier(()=>{for(let i=0;i<4500;i++)f.file('coverage/'+String(i).padStart(240,'x'),'');})});await many.verify(sha);assert.equal(status(),'');
  await h.verify(sha);assert.equal(status(),'');h.save('review');assert.equal(h.diagnostics.wipCheckpoint.sourceTreeSha,f.git('rev-parse',sha+'^{tree}'));
- // Every other kind of run keeps its rule.
- const other=hostState(f,'202',{planGated:false,trustedCheckpointSha:sha,spawn:h.spawn});await other.verify(sha);assert.equal(status(),'?? app/pilot/report.json\n?? coverage/lcov.info');
 });
 
 // ---- The run after a run that left no record ----
@@ -223,11 +217,11 @@ const taskAfter=(f,receipt)=>({id:f.taskId,repository_full_name:'mfackrell/katie
 // diagnostics GitHub still lists, `stored` is the copy the server kept.
 async function begin(f,{runs=f.runs,receipt=202,checkpoint=f.start,artifacts={201:f.text},stored=null,first=null,authority={},external={},extra={}}={}){
  f.newRunner();const calls=[],identity=f.identity('203');
- const context={ordinary:true,continuation:null,proof:{approvalId:identity.approvalId},providerExecution:false,boundary:{root:f.workspace},requestFile:f.requestFile,project:f.project,account:{id:'account'},ordinaryAuthority:{},
+ const context={proof:{approvalId:identity.approvalId},boundary:{root:f.workspace},requestFile:f.requestFile,project:f.project,account:{id:'account'},ordinaryAuthority:{},
   approval:{id:identity.approvalId,previous_developer_approval_id:'approval-202',developer_authority:{version:'ordinary-developer-v1',checkpoint,...authority}},wipContext:f.context,
   task:{...taskAfter(f,receipt),external:{...taskAfter(f,receipt).external,...external}},
   process:{env:{GITHUB_REPOSITORY:'mfackrell/katie',RUNNER_TEMP:f.root,GITHUB_SHA:release}},join,readOne:f.readOne,denied:message=>{throw Error('NATIVE_HOST_DENIED: '+message);},
-  nativeCapacityFunctionAbsent,classifyTask4aRecoveryHistory,recoveryRefs,recordedRefs,unrecordedRunStart,checkpointEvidenceStore,loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords,prepareRecovery,
+  nativeCapacityFunctionAbsent,recoveryRefs,recordedRefs,unrecordedRunStart,checkpointEvidenceStore,loadRecoveryDiagnostics,recoveryCompletedEvidence,validateRecoveryRecords,prepareRecovery,
   githubRecoveryReader:()=>github(artifacts),
   db:{rpc:async(name,args)=>{calls.push(name);
    if(name==='developer_run_position'){assert.deepEqual(plain(args),{p_task:f.taskId});return runs instanceof Error?{data:null,error:runs}:{data:runs,error:null};}
@@ -271,8 +265,8 @@ test('only a verifier that ended with 0 passes a candidate, and only its result 
 });
 
 test('the deadline of the run ends the check that is running, and nothing else does while its authority lives',async()=>{
- const timer=between(' let unreadableSince=null;\n stopTimer=setInterval(',' // Run the existing trusted deterministic/build/browser verifier');let tick,left=1;const killed=[],later=new Date(Date.now()+3600_000).toISOString();
- const h={setInterval:run=>{tick=run;return 1;},stopTimer:null,gatewayFailure:null,runDeadline:{remainingSeconds:()=>left},child:{kill:signal=>killed.push(signal)},providerExecution:false,providerAbort:null,grantId:'grant',proof:{projectId:'project'},NATIVE_RUN_POLICY,
+ const timer=between(' let unreadableSince=null;\n stopTimer=setInterval(',' let passedHead=');let tick,left=1;const killed=[],later=new Date(Date.now()+3600_000).toISOString();
+ const h={setInterval:run=>{tick=run;return 1;},stopTimer:null,gatewayFailure:null,runDeadline:{remainingSeconds:()=>left},child:{kill:signal=>killed.push(signal)},grantId:'grant',proof:{projectId:'project'},NATIVE_RUN_POLICY,
   readOne:async table=>table==='work_projects'?{status:'running',deadline:later,approval_hash:'scope',approved_hash:'scope'}:{stopped_at:null,revoked_at:null,deadline:later}};
  vm.createContext(h);vm.runInContext(timer,h);
  await tick();assert.deepEqual([h.gatewayFailure,killed],[null,[]]);
@@ -351,17 +345,6 @@ test('a dead run after a run whose host was killed: only the tags of the dead ru
  assert.equal(readFileSync(join(f.workspace,'app/pilot/page.tsx'),'utf8'),'work of run 201');
 });
 
-test('a retained package capacity and a linked evidence keep their earlier rules although a run without a record is known',async t=>{
- const f=killed(t),loaded=async()=>({record:f.record,diagnostics:JSON.parse(f.text),run:{id:201}}),never=()=>assert.fail('the other loader is not asked');
- const amended={authority:{retainedCapacityAmendment:{version:'authenticated-retained-wip-capacity-v1'}},extra:{loadRetainedOrdinaryRecoveryDiagnostics:loaded,loadTask4aLinkedDiagnostics:never,loadRecoveryDiagnostics:never}};
- const linked={external:{task4aReplacementClaimId:'claim',task4aReplacementAuthorizationId:'event'},extra:{loadTask4aLinkedDiagnostics:loaded,loadRetainedOrdinaryRecoveryDiagnostics:never,loadRecoveryDiagnostics:never,classifyTask4aRecoveryHistory:()=>({postpaid:true}),
-  readOne:async(table,column,value)=>table==='project_events'?{event:'task4a_replacement_authorized',project_id:f.project.id,data:{proposal:{evidence:{}}}}:f.readOne(table,column,value),db:{rpc:async name=>({data:name==='developer_run_position'?f.runs:true,error:null})}}};
- // Their own loader decides about the start, whatever checkpoint the approval names.
- for(const options of [amended,linked])assert.equal((await begin(f,{...options,checkpoint:{kind:'retained'}})).restored.checkpointSha,f.record.checkpointSha);
- // A later tag of the recorded run still refuses, also when that run's diagnostics name a failed save.
- f.text=JSON.stringify({...JSON.parse(f.text),wipFailure:'NATIVE_WIP_CHECKPOINT_DENIED'});f.git('push','-q','origin',f.lost+':refs/tags/katie-wip/'+f.taskId+'/201-1/2');
- for(const options of [amended,linked])await assert.rejects(begin(f,options),/latest remote checkpoint lacks matching trusted evidence/);
-});
 
 test('a first run that was killed starts again from the attested baseline although it had pushed a boundary',async t=>{
  const f=fixture(t),lost=hostState(f,'201');f.file('app/pilot/page.tsx','lost work');lost.turn('implementation');assert.equal(f.refs().length,1);
@@ -389,7 +372,7 @@ test('a host that is killed while it writes its diagnostics leaves the earlier f
 
 test('the grant records the run that receives it, and an older database issues it as it always did',async()=>{
  const run=async answer=>{const calls=[];
-  const context={providerExecution:false,ordinary:true,proof:{approvalId:'approval',taskId:'task'},tokenDigest:token=>'digest of '+token,grantToken:'token',nativeCapacityFunctionAbsent,
+  const context={ordinary:true,proof:{approvalId:'approval',taskId:'task'},tokenDigest:token=>'digest of '+token,grantToken:'token',nativeCapacityFunctionAbsent,
    process:{env:{GITHUB_SHA:release,GITHUB_RUN_ID:'203',GITHUB_RUN_ATTEMPT:'2'}},db:{rpc:async(name,args)=>{calls.push([name,plain(args)]);return answer(name);}}};
   const result=await vm.runInNewContext('(async()=>{'+grant+';return {grantResult,issueError};})()',context);return {calls,...result};};
  const args={p_approval:'approval',p_task:'task',p_digest:'digest of token',p_release:release};

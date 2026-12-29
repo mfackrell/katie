@@ -57,11 +57,8 @@ export function composedInputLimit(claim:Claim):number {
  // The independent review of a finished milestone or project reads the complete approved plan beside the report and the
  // receipts of the work. Keep compose output bounds unchanged; native token/$ admission is authoritative.
  const completionReview=claim.job.role==='review'&&Boolean(claim.mission.project_id||evidence?.gameContract||evidence?.gameRules)&&['development','assessment'].includes(claim.mission.project_kind??'');
- // Signed package evaluation must retain the complete current contract and evidence.
- // Use the existing large-input envelope only for this delegated management work.
- const packageManagement=Boolean(claim.mission.project_id)&&claim.mission.project_kind==='management'&&claim.job.role==='work'&&typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string';
  if(completionReview)return developmentPackageInputLimit('review',true);
- return packageManagement||finalStage&&((evidence?.projectProfile==='game'&&claim.mission.project_kind==='specification')||reviewedSpecificationStage||readSpecification||repositoryAudit||operationalAudit)?96000:DEFAULT_MISSION_INPUT_LIMIT;
+ return finalStage&&((evidence?.projectProfile==='game'&&claim.mission.project_kind==='specification')||reviewedSpecificationStage||readSpecification||repositoryAudit||operationalAudit)?96000:DEFAULT_MISSION_INPUT_LIMIT;
 }
 /** Size the first audited deliverable for its full evidence-backed scope. A
  * known short word cap stays small; an unbounded audit must not buy a predictably

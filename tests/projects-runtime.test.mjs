@@ -62,7 +62,7 @@ function coordinator({deployedPassed=true,visualPassed=true,captureError=null,pr
  };
  const {runProjectBatch}=modules({...(!captureError?{'@/lib/projects/visual-acceptance':{projectVisualAcceptance:async(project,verification)=>{assert.equal(project.id,p.id);assert.equal(project.verified_sha,verification.testedHeadSha);return {passed:visualPassed,detail:visualPassed?'Explicit external visual boundary fixture':'Actual deployed visual acceptance failed: mobile-390-dark #board: Empty controls have no visible fill or border.',visualAcceptance:null};}}}:{}),'@/lib/projects/preview':{...(progress?{advanceDeployedPreview:async()=>progress.shift()}:{}),verifyDeployedVisual:async()=>{throw captureError;},verifyDeployedPreview:async(v,c,pid)=>({passed:deployedPassed,headSha:v.headSha,deploymentId:v.deploymentId,statusId:v.statusId,url:v.url,projectId:pid,contractHash:digest(c),checks:c.scenarios.map(s=>({name:s.name,passed:deployedPassed,detail:'Actual deployed browser fixture'}))}),PreviewAccessUnavailable:class extends Error{}},'@/lib/projects/store':{projectRpc:rpc,projectRuns:async()=>runs,milestoneEvidence:async()=>runs.filter(r=>r.outcome).map(r=>({phase:r.kind,index:r.milestone_index,result:missions.get(r.mission_id)?.mission.result,missionStatus:missions.get(r.mission_id)?.mission.status,evidence:r.outcome})),acceptanceBinding:c=>({projectId:c.projectId,contractHash:c.contractHash,scenarioNames:c.contract.scenarios.map(s=>s.name)})},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{readMission:async mid=>missions.get(mid)},'@/lib/agents/store':{readTask:async taskId=>({id:taskId})},'@/lib/agents/development':{dispatchOwnerRenewedNativeDevelopment:async()=>false,recoverUnusedNativeStartup:async()=>false,projectAcceptanceSchema:modules()('@/lib/agents/development').projectAcceptanceSchema,developmentPreview:async()=>preview}})('@/lib/projects/worker');
  function complete(head,bad=false){const r=runs.at(-1),c=r.binding;missions.set(r.mission_id,{mission:{id:r.mission_id,status:'completed',result:'Actual reviewed increment fixture'},jobs:[{id:randomUUID(),role:'development',result:{verification:{observedHeadSha:head,testedHeadSha:head,reviewedHeadSha:head,changedFiles:[{path:p.spec.allowedPaths[0]+'page.tsx',patch:'Actual immutable source patch fixture'}],projectAcceptance:{version:1,projectId:id,contractHash:c.contractHash,headSha:head,passed:!bad,checks:c.contract.scenarios.map(s=>({name:s.name,passed:!bad,detail:'Actual DOM assertion fixture'}))}}}}]});}
- return{tick:runProjectBatch,setVisualPassed:v=>{visualPassed=v;},setContinuation:v=>{continuation=v;},get p(){return p;},runs,calls,missions,complete,setPreview:v=>{preview=v;}};
+ return{tick:runProjectBatch,setVisualPassed:v=>{visualPassed=v;},get p(){return p;},runs,calls,missions,complete,setPreview:v=>{preview=v;}};
 }
 test('actual coordinator accumulates reviewed increments, waits for a real preview and requires final whole-project assessment',async()=>{
  const f=coordinator();await f.tick();assert.match(f.calls.at(-1).p_data.objective,/persistent position/);f.complete('c'.repeat(40));await f.tick();assert.equal(f.p.verified_sha,'c'.repeat(40));await f.tick();const second=f.calls.at(-1).p_data;assert.match(second.objective,/APPROVED DEVELOPMENT MILESTONE 2\/2\. The complete approved requirements, implementation instructions, narrow paths, verified base SHA and scenario names are saved in projectEvidence\.approvedMilestone\./);
@@ -149,38 +149,7 @@ test('explicit non-scope note preserves the active project and does not issue an
 });
 
 
-test('timed-out game revision recovery is bounded, review-grounded and does not erase prior missions',async()=>{
- const events=[];const p={...owner,status:'blocked',phase:'specification',profile:'game',active_mission_id:randomUUID()};
- const db={from:table=>({select(){return this;},eq(){return this;},order(){return this;},limit:async()=>({data:table==='work_projects'?[{id:p.id}]:[],error:null})})};
- const {runProjectBatch}=modules({
-  '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
-  '@/lib/projects/store':{projectRpc:async(name,args)=>{
-   events.push({name,args});
-   if(name==='project_dispatch_recovery_candidates')return[];if(name==='project_provider_mode')return false;
-   if(name==='claim_work_project')return null;
-   if(name==='recover_game_revision_timeout')return true;
-   throw Error('Unexpected mutation');
-  }}
- })('@/lib/projects/worker');
- const result=await runProjectBatch();
- assert.equal(result.claimed,0);
- assert.equal(events.filter(e=>e.name==='recover_game_revision_timeout').length,1);
- assert.equal(events.find(e=>e.name==='recover_game_revision_timeout').args.p_id,p.id);
- assert.ok(!events.some(e=>e.name==='create_work_project'||e.name==='control_work_project'));
-});
 
-test('uncharged continuation replacement is checked after existing same-mission recovery',async()=>{
- const events=[];const db={from:table=>({select(){return this;},eq(){return this;},order(){return this;},limit:async()=>({data:table==='work_projects'?[{id:owner.id}]:[],error:null})})};
- const {runProjectBatch}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/projects/store':{projectRpc:async(name,args)=>{
-  events.push({name,args});if(name==='project_dispatch_recovery_candidates')return[];if(name==='project_provider_mode')return false;if(name==='claim_work_project')return null;
-  if(name==='recover_uncharged_continuation_specification')return true;
-  if(name.startsWith('recover_')||name==='resume_game_checkpoint_watchdog')return false;
-  throw Error('Unexpected mutation');
- }}})('@/lib/projects/worker');
- await runProjectBatch();
- assert.equal(events.filter(e=>e.name==='recover_uncharged_continuation_specification').length,1);
- assert.ok(events.findIndex(e=>e.name==='recover_mission_credit_failure')<events.findIndex(e=>e.name==='recover_uncharged_continuation_specification'));
-});
 
 test('project watchdog halts three consecutive failed same-phase attempts without restarting work',async()=>{
  const f=coordinator();f.p.phase='research';f.p.active_mission_id=null;
@@ -498,24 +467,6 @@ test('oversized game assessment is rejected before approval and large source exc
  assert.ok(retained.finalIntegratedEvidence.verification.changedFiles.some(f=>f.patchUnavailable));
 });
 
-test('final game assessment retains authenticated technical review when the outer workflow failed',async()=>{
- const {gameFixture}=await import('./fixtures/game-project.mjs');const g=gameFixture();
- const {projectAssessmentEvidence}=modules()('@/lib/projects/game-evidence');
- const head='c'.repeat(40),tree='d'.repeat(40),receipt=randomUUID();
- const p={...owner,profile:'game',verified_sha:head,spec:{...plan,game:g.game,finalContract:g.contract},
-  preview:{url:'https://preview.vercel.app/counter',headSha:head,deploymentId:1,statusId:2,browserAcceptance:{passed:true,headSha:head}}};
- const reviewSettlement={kind:'retained-final-review-settlement',receiptId:receipt,sourceTreeSha:tree,workflowOutcome:'BLOCKED'};
- const validation={kind:'retained-native-verification',runId:'42',artifactId:'99',artifactSha256:'e'.repeat(64),verificationDigest:'f'.repeat(64)};
- const outcome={head,taskId:randomUUID(),verification:{observedHeadSha:head,testedHeadSha:head,reviewedHeadSha:head,sourceTreeSha:tree,
-  reviewSettlement,validation,projectAcceptance:{passed:true,headSha:head},changedFiles:[{path:'app/counter/page.tsx',patch:'+actual candidate'}]}};
- const evidence=projectAssessmentEvidence(p,[],outcome),v=evidence.finalIntegratedEvidence.verification;
- assert.equal(JSON.stringify(v.reviewSettlement),JSON.stringify(reviewSettlement));
- assert.equal(JSON.stringify(v.validation),JSON.stringify(validation));assert.equal(v.sourceTreeSha,tree);
- assert.equal(v.reviewSettlement.workflowOutcome,'BLOCKED');assert.equal(v.pullRequest,undefined);
- assert.match(v.sourceNote,/original failed workflow receipt/);assert.doesNotMatch(v.sourceNote,/saved PR/);
- assert.equal(v.changedFiles[0].patch,'+actual candidate');assert.equal(evidence.preview,p.preview);
- assert.equal(outcome.verification.reviewSettlement.workflowOutcome,'BLOCKED','transport does not rewrite historical outcome');
-});
 
 test('game capacity estimator counts shared browser evidence once and admits a bounded full receipt',async()=>{
  const {gameFixture}=await import('./fixtures/game-project.mjs');const g=gameFixture();
@@ -591,14 +542,6 @@ test('above the size of an admitted plan the newest run of each milestone stands
  }
 });
 
-test('Full staging project baseline stays pinned to the bound frozen benchmark baseline',async()=>{
- const frozen='0015bcdb8ac9ad94b7c74d1a4cd76737903b1319';
- const db={from:(table)=>({select(){return this;},eq(){return this;},maybeSingle:async()=>({data:table==='benchmark_full_project_bindings'?{trial_id:'trial',baseline_sha:frozen,benchmark_contract_hash:'c'.repeat(64),model:'gpt-5.3-codex'}:{repository_full_name:'owner/repo'},error:null})})};
- class Octokit{users={getAuthenticated:async()=>({data:{type:'User',login:'owner'}})};repos={get:async()=>({data:{default_branch:'main',owner:{type:'User',login:'owner'}}}),getBranch:async()=>({data:{commit:{sha:'a'.repeat(40)}}}),getContent:async({path})=>({data:{content:Buffer.from(path==='.github/workflows/autonomous-development.yml'?'project-browser-check.mjs projectAcceptance project-game-check.mjs project-game-rules.mjs':path==='scripts/project-context.mjs'?'export const GAME_PROJECT_CONTEXT_VERSION = 1;':path==='scripts/project-ci.mjs'?'checkGameModel(context,root,dependencies)':'export function validateGameAcceptance export function runGameModelAcceptance').toString('base64')}})};}
- const {baseline}=modules({'@/lib/projects/store':{projectRpc:async(name)=>{assert.equal(name,'project_followup_source');return null;}},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@octokit/rest':{Octokit}})('@/lib/projects/worker');
- const keys=['PROJECT_PREVIEW_REPOSITORIES','NEXT_PUBLIC_SUPABASE_URL','KATIE_FULL_BENCHMARK_DISPATCH','KATIE_NATIVE_BENCHMARK_DISPATCH','KATIE_FULL_BENCHMARK_TRIAL_ID'];const old=Object.fromEntries(keys.map(k=>[k,process.env[k]]));process.env.PROJECT_PREVIEW_REPOSITORIES='owner/repo';process.env.NEXT_PUBLIC_SUPABASE_URL='https://iytvavgbaainnsrecmcx.supabase.co';process.env.KATIE_FULL_BENCHMARK_DISPATCH='enabled';process.env.KATIE_NATIVE_BENCHMARK_DISPATCH='enabled';process.env.KATIE_FULL_BENCHMARK_TRIAL_ID='trial';
- try{assert.equal(await baseline({...owner,profile:'game',baseline_sha:null,verified_sha:null}),frozen);await assert.rejects(baseline({...owner,profile:'game',baseline_sha:'a'.repeat(40),verified_sha:null}),/differs from the saved project baseline/);}finally{for(const k of keys){if(old[k]===undefined)delete process.env[k];else process.env[k]=old[k];}}
-});
 
 test('game approval rejects a previously supported target until its versioned game tools are installed',async()=>{
  let gameTools=false,version=1,rulesInstalled=true;const oldWorkflow='project-browser-check.mjs projectAcceptance';
@@ -728,23 +671,6 @@ test('explicitly stopped development mission cannot dispatch a repair from retai
 
 
 
-test('same-task Full renewal reaches final assessment without restarting specification or development',async()=>{
- const {gameFixture}=await import('./fixtures/game-project.mjs');const g=gameFixture(),f=coordinator();
- f.p.profile='game';f.p.spec={...plan,allowedPaths:g.allowedPaths,milestones:[{title:'Final',instruction:'Implement exact original game',contract:g.contract}],finalContract:g.contract,game:g.game};
- await f.tick();f.complete('c'.repeat(40));await f.tick();
- f.setPreview({url:'https://pilot.vercel.app/counter',headSha:'c'.repeat(40),deploymentId:1,statusId:2,immutable:true});
- await f.tick();await f.tick();assert.equal(f.p.phase,'assessment');
- const values={NEXT_PUBLIC_SUPABASE_URL:'https://barclcqataqyvifoeyop.supabase.co',KATIE_FULL_BENCHMARK_ENVIRONMENT:'production',KATIE_FULL_BENCHMARK_DISPATCH:'enabled',KATIE_NATIVE_BENCHMARK_DISPATCH:'enabled',KATIE_FULL_BENCHMARK_TRIAL_ID:'renewed-full-trial'};
- const prior=Object.fromEntries(Object.keys(values).map(k=>[k,process.env[k]]));Object.assign(process.env,values);
- try{
-  f.setContinuation({id:randomUUID(),plan_hash:'a'.repeat(64),deadline:new Date(Date.now()+14400000).toISOString(),plan:{kind:'development-renewal',specificationTokens:0,developmentTokens:120000,developmentSpentTokens:14419,developmentRemainingTokens:105581,assessmentTokens:60000,additionalTokenCap:165581}});
-  await f.tick();assert.equal(f.calls.at(-1).p_action,'child');assert.equal(f.calls.at(-1).p_data.kind,'assessment');
-  assert.equal(f.calls.at(-1).p_data.evidence.gameRules.game.id,g.game.rules.game.id);
-  assert.ok(f.calls.at(-1).p_data.evidence.benchmarkContinuationId);
-  const saved=f.missions.get(f.p.active_mission_id);saved.mission.status='completed';saved.mission.result='Independent whole-project acceptance';
-  await f.tick();assert.equal(f.p.status,'completed');
- }finally{for(const[k,v]of Object.entries(prior)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
-});
 
 for(const defect of ['missing evidence','wrong candidate','wrong scope','wrong contract','wrong task','wrong reviewer candidate','obsolete assessed browser'])test('final assessment closure rejects '+defect,async()=>{
  const f=coordinator();await f.tick();f.complete('c'.repeat(40));await f.tick();await f.tick();f.complete('d'.repeat(40));await f.tick();
@@ -849,8 +775,8 @@ test('assessment uses the approved contract for game and software profiles witho
  const {projectAssessmentEvidence}=modules()('@/lib/projects/game-evidence');
  for(const profile of ['game','software']){
   const p={...owner,profile,verified_sha:'c'.repeat(40)},before=JSON.stringify(p);
-  const result=projectAssessmentEvidence(p,[],{head:p.verified_sha,taskId:'retained-task',verification:{observedHeadSha:p.verified_sha,testedHeadSha:p.verified_sha,reviewedHeadSha:p.verified_sha,reviewSettlement:{receiptId:'retained-review'},sourceTreeSha:'d'.repeat(40),projectAcceptance:{passed:true},changedFiles:[]}});
-  assert.equal(result.gameRules,undefined);assert.equal(JSON.stringify(result.approvedFinalContract),JSON.stringify(p.spec.finalContract));assert.equal(result.finalIntegratedEvidence.verification.reviewSettlement.receiptId,'retained-review');assert.equal(JSON.stringify(p),before);
+  const result=projectAssessmentEvidence(p,[],{head:p.verified_sha,taskId:'retained-task',verification:{observedHeadSha:p.verified_sha,testedHeadSha:p.verified_sha,reviewedHeadSha:p.verified_sha,sourceTreeSha:'d'.repeat(40),projectAcceptance:{passed:true},changedFiles:[]}});
+  assert.equal(result.gameRules,undefined);assert.equal(JSON.stringify(result.approvedFinalContract),JSON.stringify(p.spec.finalContract));assert.equal(JSON.stringify(p),before);
  }
  assert.throws(()=>projectAssessmentEvidence({...owner,spec:null},[],null),/specification is unavailable/);
  assert.throws(()=>projectAssessmentEvidence({...owner,spec:{...plan,game:{}}},[],null),/missing its approved rules/);

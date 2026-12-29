@@ -32,7 +32,7 @@ function trustedTools(root){
   // tasks with no project marker. The disposable checkout must retain its
   // exact trusted imports; no model-authored or project branch files are used.
   mkdirSync(join(root,'scripts','benchmark'),{recursive:true});
-  for(const name of ['developer-dispatch-contract.mjs','task4a-native-gate.mjs'])
+  for(const name of ['developer-dispatch-contract.mjs'])
    copyFileSync(new URL('../scripts/benchmark/'+name,import.meta.url),join(root,'scripts','benchmark',name));
 }
 function shell(script, root, mode, extra = {}) {

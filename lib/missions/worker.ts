@@ -1,8 +1,4 @@
-import {assessmentVisualContent,type AssessmentVisualInput,type AcceptedAssessmentVisualContext} from '@/lib/projects/visual-acceptance';
-import {verifyDeployedVisual} from '@/lib/projects/preview';
-import {bindVisualReview} from '../../scripts/project-visual-check.mjs';
-import {verifyMission79ActiveProductionSha} from '@/lib/projects/mission79-active-release';
-import {executeManagementClaim,ManagementCommandRejection,directorRecoveryRelease} from '@/lib/projects/organization';
+import {executeManagementClaim,ManagementCommandRejection} from '@/lib/projects/organization';
 import {ProviderAvailabilityError} from '@/lib/orchestration/routing';
 import {createHash} from 'node:crypto';
 import {EXECUTIVE_SOURCE_MARKER,sourceReportsForMission,executiveSourceGroups,executiveSourceManifest} from '@/lib/executive/source-handoff';
@@ -19,7 +15,7 @@ import {approvedPlan,getDevelopmentProjectContext,acceptanceBinding,projectRpc,p
 import {projectId} from '@/lib/projects/contract';
 import {gameProjectIntent} from '@/lib/projects/chat';
 import { agentRpc } from '@/lib/agents/store';
-import { dispatchDevelopment,dispatchProviderCheckpointRecovery,reconcileDevelopment,developmentEvidence } from '@/lib/agents/development';
+import { dispatchDevelopment,reconcileDevelopment,developmentEvidence } from '@/lib/agents/development';
 import type { AgentTask } from '@/lib/agents/policy';
 import { missionModel,MissionModelFailure } from './model';
 import {composedInputLimit,fitsMissionEnvelope,missionInputLimit,isPlanRevision} from './request-budget';
@@ -338,10 +334,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
  }
  if(job.role==='development'){
   if(!agent.config.development||!mission.repository_id)throw Error('Development not permitted');
-  // The server-owned package receipt, independently checked by the native
-  // task RPC, replaces the obsolete mutable approval bit for this package.
-  const signedPackage=Boolean(mission.project_id)&&mission.project_kind==='development'&&typeof (mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string';
-  if(!signedPackage&&job.payload.approved!==true){await commit({detail:'Executive delegation approval required. Project coding still requires separate Developer Orchestrator scope approval.'},[],'awaiting_approval');return;}
+  if(job.payload.approved!==true){await commit({detail:'Executive delegation approval required. Project coding still requires separate Developer Orchestrator scope approval.'},[],'awaiting_approval');return;}
   // Executive delegation is supervision, not authorization to bypass the
   // Developer Orchestrator's research, immutable scope contract, coding approval,
   // private preview and independent acceptance lifecycle. In particular, an
@@ -363,7 +356,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
    }
    await commit({detail:'Delegated to Developer Orchestrator project. Scope authorization, implementation, real-browser acceptance and independent review belong to the project; this Executive assignment is incomplete.',delegatedProjectId:project.id,projectStatus:project.status,sourceIssue:task.external?.issueUrl??null,sourcePr:task.external?.prUrl??null},[],'waiting_external');return;
   }
-  if(!signedPackage&&job.payload.approved!==true){await commit({detail:'Approve this exact saved coding assignment to submit an owner-authored GitHub issue. No merge or deployment is authorized.'},[],'awaiting_approval');return;}
+  if(job.payload.approved!==true){await commit({detail:'Approve this exact saved coding assignment to submit an owner-authored GitHub issue. No merge or deployment is authorized.'},[],'awaiting_approval');return;}
   // Existing task IDs and durable dispatch markers protect the external write,
   // including recovery after a worker dies following possible acceptance.
   const project=await getDevelopmentProjectContext(job.id,true);
@@ -374,8 +367,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
   if(!prior)throw Error('Saved development binding unavailable');
   task=prior;
   if(task.status==='draft')task=await agentRpc<AgentTask>('transition_agent_task',{p_id:task.id,p_action:'start',p_message:null});
-  if(task.status==='dispatching'&&task.external.checkpointRecoveryAuthorizationId&&!task.external.checkpointRecoveryDispatchClaimedAt)task=await dispatchProviderCheckpointRecovery(task,project,job.lease);
-  else if(task.status==='dispatching'&&!task.external.attempted)task=await dispatchDevelopment(task,project??undefined,job.lease);
+  if(task.status==='dispatching'&&!task.external.attempted)task=await dispatchDevelopment(task,project??undefined,job.lease);
   if(['submitted','dispatching'].includes(task.status))task=await reconcileDevelopment(task,binding,job.lease);
   if(task.status==='ready'){await commit({output:task.details,external:task.external,verification:await developmentEvidence(task,binding)});return;}
   if(['blocked','failed'].includes(task.status)){await commit({detail:task.details,external:task.external},[],'failed');return;}
@@ -426,20 +418,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
     :mission.project_kind==='specification'&&persisted&&typeof persisted==='object'&&!Array.isArray(persisted)
       ?Object.fromEntries(Object.entries(persisted as Record<string,unknown>).filter(([key])=>!WORKFLOW_EVIDENCE.includes(key)))
       :persisted;
-  const visualAuthorization=(mission.project_evidence as {acceptedAssessmentAuthorizationId?:unknown}|null)?.acceptedAssessmentAuthorizationId;
-  let assessmentVisual:AssessmentVisualInput|undefined;
-  if(visualAuthorization!==undefined){
-   if(mission.project_kind!=='assessment'||job.job_key!=='review'||typeof visualAuthorization!=='string')throw Error('Accepted assessment visual review binding is invalid');
-   const context=await rpc<AcceptedAssessmentVisualContext|null>('project_org_accepted_assessment_visual_context',{p_project:mission.project_id,p_job:job.id,p_lease:job.lease});
-   if(!context||context.authorizationId!==visualAuthorization||context.projectId!==mission.project_id)throw Error('Accepted assessment visual review authority is unavailable');
-   let captured:Awaited<ReturnType<typeof verifyDeployedVisual>>;
-   try{captured=await verifyDeployedVisual(context.preview,context.contract,context.projectId);}
-   catch{throw new MissionModelFailure('Current deployed screenshots could not be captured through the authenticated Preview connection; no independent review inference was dispatched.',{visualReviewPending:true});}
-   assessmentVisual={authorizationId:context.authorizationId,manifest:captured.manifest,images:captured.images};
-   try{assessmentVisualContent(context,assessmentVisual);}
-   catch{throw new MissionModelFailure('Current deployed visual evidence failed its complete six-profile measurements or exact candidate/image binding; no independent review inference was dispatched.',{visualReviewPending:true,visualAcceptance:captured.manifest});}
-  }
-  const reviewRequest={objective:mission.objective,projectEvidence:evidenceWith(reviewEvidence,undefined),...(assessmentVisual?{assessmentVisualEvidence:assessmentVisual.manifest}:{}),
+  const reviewRequest={objective:mission.objective,projectEvidence:evidenceWith(reviewEvidence,undefined),
     candidate:{key:target.job_key,result:candidateEvidence(target.result)},
     measuredLength:measured,
     evidence:completed.filter(x=>x.role==='work'||x.role==='development').map(x=>({key:x.job_key,result:candidateEvidence(x.result)})),
@@ -447,7 +426,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
     priorFindings:lineage?priorReviews.map(({checks,...rest})=>({...rest,priorCheckCount:Array.isArray(checks)?checks.length:0,failedChecks:gameFailedChecks(checks,rest.findings)})):sourceGroups.length?priorReviews.map(({checks,...rest})=>({...rest,priorCheckCount:Array.isArray(checks)?checks.length:0})):gameReview?priorReviews.map(({checks,...rest})=>({...rest,priorCheckCount:Array.isArray(checks)?checks.length:0,failedChecks:Array.isArray(checks)?checks.filter((c:Record<string,unknown>)=>c.passed!==true&&(rest.recovered||PROJECT_ACCEPTANCE_IDS.includes(String(c.id)))):[]})):priorReviews.map(({checks,...rest})=>({...rest,priorCheckCount:Array.isArray(checks)?checks.length:0,failedChecks:Array.isArray(checks)?checks.filter((c:Record<string,unknown>)=>c.passed!==true):[]}))};
   const reviewFrame=frame+'\n'+(projectReview?PROJECT_REVIEW_INSTRUCTION:REVIEW_INSTRUCTION)+(gameReview?GAME_REVIEW_REPRESENTATION:'')+
     (gameDelivery?'\nGive concise concrete evidence for each check. Aim for 250 characters per check or less when sufficient, including precise corrections for failures. Preserve every material finding and uncertainty.':'')+
-    REVIEW_TIMING+(assessmentVisual?'\nINDEPENDENT DEPLOYED VISUAL ACCEPTANCE: The six attached, server-captured screenshots show this exact accepted candidate at mobile 390 and 430 pixels and desktop 1280 pixels, in both light and dark modes. Inspect EVERY image directly for legibility, contrast, clipped or overlapping content, visible controls, usable mobile layout and material failures of the approved interface requirements. A MATERIAL VISUAL FAILURE is one of these and nothing else: something the original requirements call for is missing from the view in which they expect it, is cut off, is covered by other content, or cannot be read or operated at this size (contrast, text size, control size); or the screenshot contradicts a placement, layout or appearance that the original requirements state. Position, alignment, spacing, empty space, proportions and styling that the requirements do not state are the choice of the implementer: they may be mentioned, but they never fail a profile and are never a reason to reject the work. A profile passes exactly when its screenshot shows no material visual failure. Deterministic measurements are evidence, not a substitute for your independent image inspection. Return the usual complete comparison plus visualReview:{headSha:the supplied exact candidate SHA,profiles:[{id:the supplied profile ID,passed:boolean,findings:concrete observed evidence of at most 1200 characters,comparison:null}]} in the exact supplied six-profile order. No prior screenshot baseline is supplied; do not invent a comparison. A material visual failure must also fail the corresponding original-outcome acceptance check. The candidate is provisional until this review passes; do not reject it merely because this required review was pending when it was composed. Do not rerun the accepted technical review or invent tests.':'');
+    REVIEW_TIMING;
   const reviewText=(payload:typeof reviewRequest)=>'Independent assessment:\n'+JSON.stringify(assessment)+
     '\nRequired acceptance IDs:\n'+JSON.stringify(projectReview?PROJECT_ACCEPTANCE_IDS:acceptanceIds(assessment))+
     '\nEvidence and candidate:\n'+JSON.stringify(encodeOperationalEvidence(encodeDevelopmentPackageEvidence(payload,mission.project_kind)));
@@ -466,7 +445,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
   const followupRequest=specificationFollowupStage(mission,saved.jobs,job.id)?.request;
   const initialRequest=followupRequest??initialResearch??initialSpecification;
   const unusable=lineage&&feedback?'\nYour last answer to this review could not be used: '+feedback+' Judge the same candidate and answer in the required form, with every required check.':'';
-  const checked=await model(claim,(initialRequest?.instruction??reviewFrame)+unusable,initialRequest?.input??reviewInput,'none',assessmentVisual?'comparison_visual':'comparison',assessmentVisual);
+  const checked=await model(claim,(initialRequest?.instruction??reviewFrame)+unusable,initialRequest?.input??reviewInput,'none','comparison');
   let decision:unknown,evaluated:ReturnType<typeof validateAnswerReview>;
   try{decision=parseJSON(checked.text);evaluated=validateAnswerReview(decision,assessment,projectReview?PROJECT_ACCEPTANCE_IDS:undefined);}
   catch(error){
@@ -475,12 +454,6 @@ export async function executeClaim(claim:Claim,model=missionModel){
    const detail=error instanceof Error?error.message:'Invalid review';
    throw new MissionModelFailure('The answer of the independent review could not be used: '+detail,{reviewPhase:'comparison',reviewContractFeedback:piece(detail,0,600)});
   }
-  let visualReview:ReturnType<typeof bindVisualReview>|undefined;
-  if(assessmentVisual){
-   const receipt=checked.visualReviewReceipt;
-   if(!receipt||receipt.authorizationId!==assessmentVisual.authorizationId||receipt.assignmentId!==job.id||receipt.projectId!==mission.project_id||receipt.manifestHash!==digest(assessmentVisual.manifest)||!receipt.providerReceipt||!/^[a-f0-9]{64}$/.test(receipt.requestHash)||receipt.imageHashes.length!==6||receipt.imageHashes.some((hash,index)=>hash!==assessmentVisual!.images[index].sha256))throw Error('Independent visual review lacks its actual settled image request receipt');
-   visualReview=bindVisualReview({manifest:assessmentVisual.manifest,manifestHash:receipt.manifestHash},{...decision as Record<string,unknown>,verdict:evaluated.verdict==='approve'?'pass':'changes_requested'},new Set(receipt.imageHashes));
-  }
   const {wordCount,wordLimit}=measured;
   const tooLong=wordLimit!==null&&wordCount>wordLimit;
   const sourceChecks=(job.result?.sourceChecks as {checks?:Array<{verdict?:string;findings?:string[];summary?:string}>}|undefined)?.checks??[];
@@ -488,9 +461,9 @@ export async function executeClaim(claim:Claim,model=missionModel){
   const lengthFinding=tooLong?`The entire deliverable contains ${wordCount} whitespace-separated words; the original objective permits at most ${wordLimit}. Return only a complete deliverable within that limit, including tables and source links.`:null;
   // A plan that is written from a reading is revised with the reviewer's own advice, not only with the checks that failed.
   const materialFindings=projectReview&&evaluated.checks.some(c=>!c.passed)?[...(reading?[evaluated.findings]:[]),...evaluated.checks.filter(c=>!c.passed).map(c=>c.id+': '+c.evidence)]:[evaluated.findings];
-  const review={...(assessmentVisual?{visualAcceptance:assessmentVisual.manifest,visualReview,visualReviewReceipt:checked.visualReviewReceipt}:{}),...(sourceGroups.length?{sourceChecks:job.result?.sourceChecks}:{}),verdict:evaluated.clarification?.essential?'blocked':tooLong||sourceFailures.length||visualReview?.passed===false?'changes_requested':evaluated.verdict==='approve'?'pass':'changes_requested',findings:[...materialFindings,...sourceFailures,...(visualReview?.passed===false?visualReview.profiles.filter(profile=>!profile.passed).map(profile=>profile.id+': '+profile.findings):[]),...(lengthFinding?[lengthFinding]:[])],summary:[...materialFindings,...sourceFailures,...(visualReview?.passed===false?visualReview.profiles.filter(profile=>!profile.passed).map(profile=>profile.id+': '+profile.findings):[]),lengthFinding].filter(Boolean).join('\n'),checks:evaluated.checks,optionalSuggestions:evaluated.optionalSuggestions??null,clarification:evaluated.clarification??null,wordCount,wordLimit};
+  const review={...(sourceGroups.length?{sourceChecks:job.result?.sourceChecks}:{}),verdict:evaluated.clarification?.essential?'blocked':tooLong||sourceFailures.length?'changes_requested':evaluated.verdict==='approve'?'pass':'changes_requested',findings:[...materialFindings,...sourceFailures,...(lengthFinding?[lengthFinding]:[])],summary:[...materialFindings,...sourceFailures,lengthFinding].filter(Boolean).join('\n'),checks:evaluated.checks,optionalSuggestions:evaluated.optionalSuggestions??null,clarification:evaluated.clarification??null,wordCount,wordLimit};
   if(review.verdict==='pass'){const final=String(target.result.text??target.result.output??'');await commit({...review,blindCriteria:blind.text,model:checked.model,detail:'Independent review approved the completed deliverable.'},[],'completed','completed',final);return;}
-  if(review.verdict==='blocked'||job.job_key==='review_again'||typeof (mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string'){await commit({...review,blindCriteria:blind.text,detail:review.clarification?.essential?review.clarification.question:'Independent review did not approve the result. Inspect findings and partial work.'},[],'completed','blocked');return;}
+  if(review.verdict==='blocked'||job.job_key==='review_again'){await commit({...review,blindCriteria:blind.text,detail:review.clarification?.essential?review.clarification.question:'Independent review did not approve the result. Inspect findings and partial work.'},[],'completed','blocked');return;}
   const composer=saved.jobs.find(x=>x.job_key==='compose')!;
   const revision={key:'revision',role:'revise',agent_id:composer.agent_id,instruction:'Resolve these substantive independent findings: '+review.findings.join('\n'),dependencies:['review']};
   // A saved instruction holds 5,000 characters. The request of a revision carries the complete findings in any case.
@@ -534,12 +507,6 @@ export async function executeClaim(claim:Claim,model=missionModel){
  await commit(result);
 }
 export async function runMissionBatch(model=missionModel){
- // After an owner-authorized second Mission79 lease expires, its prior
- // release receipt cannot satisfy legacy settlement. Safely terminalize only
- // that expired second attempt under the immutable retry release and global
- // claim locks. Never requeue it, renew its window or invoke a provider.
- try{await rpc('project_org_mission79_retry_settle_expired');}
- catch(error){console.warn('[Mission79] Second-attempt expiry settlement unavailable',error instanceof Error?error.message:'unknown');}
  // Only this runtime understands the larger read-only audit envelope. The RPC
  // is fenced, preserves budgets/attempts and allows one matching recovery.
  try{await rpc('resume_compact_audit_comparison');await rpc('resume_saved_partial_audit_edits');await rpc('activate_saved_audit_contract_recovery');await rpc('activate_saved_audit_effort_recovery');await rpc('activate_saved_audit_corrections');await rpc('activate_saved_audit_completion');await rpc('resume_repository_review_context');}
@@ -550,39 +517,6 @@ export async function runMissionBatch(model=missionModel){
   console.error('[Missions] Missing valid production release SHA; fail closed before any worker claim');
   return {claimed:0,outcomes:[],releaseFence:'missing_production_release'};
  }
- // Mission79's special release is valid only while the privileged release
- // coordinator has the matching SQL epoch OPEN and the canonical Vercel alias
- // still actually serves that SHA. This read-only preflight is NOT a
- // substitute for the separately locked SQL release fence at claim time.
- let observedReleaseGeneration=0;
- let releaseFence:string|undefined;
- if(release){
-  let mission79Epoch:{generation:number;active:boolean;deploymentId:string|null}|null=null;
-  try{
-   const epoch=await rpc<{generation:number;active:boolean;deploymentId:string|null}>('project_org_retest_release_epoch',{
-    p_project:'fe9d2658-41e3-44c1-ae8e-a0cba98371fe',p_release:release,
-   });
-   if(!epoch||!Number.isSafeInteger(epoch.generation)||epoch.generation<0
-    ||typeof epoch.active!=='boolean'||(epoch.deploymentId!==null&&typeof epoch.deploymentId!=='string'))
-    throw Error('Invalid original mission79 release epoch response');
-   mission79Epoch=epoch;
-  }catch{
-   console.error('[Missions] Original mission79 release epoch unavailable; denying its claim');
-   releaseFence='release_epoch_unavailable';
-  }
-  if(mission79Epoch){
-   observedReleaseGeneration=mission79Epoch.generation;
-   if(mission79Epoch.active&&(mission79Epoch.deploymentId!==process.env.VERCEL_DEPLOYMENT_ID
-    ||!await verifyMission79ActiveProductionSha(release))){
-    console.warn('[Missions] Original mission79 release epoch is no longer the canonical production alias');
-    observedReleaseGeneration=0;
-    releaseFence='canonical_alias_changed';
-   }
-  }
-  // Epoch zero cannot authorize mission79 in the PostgreSQL-bound claim RPC.
-  // Do not starve ordinary project leases when only this release proof fails.
-  // Never fall back to the unrestricted/legacy claim RPC.
- }
  for(let i=0;i<3;i++){
   let claim:Claim|null;
   // A claim that fails ends claiming for this pass only. Assignments already claimed in this pass still run:
@@ -591,7 +525,7 @@ export async function runMissionBatch(model=missionModel){
   try{
    claim=release
     ?await rpc<Claim|null>('claim_mission_work_release_epoch',{
-     p_release:release,p_epoch:observedReleaseGeneration,
+     p_release:release,p_epoch:0,
      p_deployment:process.env.VERCEL_DEPLOYMENT_ID??'',
     })
     :await rpc<Claim|null>('claim_mission_work');
@@ -606,13 +540,6 @@ export async function runMissionBatch(model=missionModel){
  const steps=claims.map(async claim=>{
   try{await executeClaim(claim,model);return {jobId:claim.job.id,status:'processed'};}
   catch(error){
-   // A paid response may be retried only after native code independently proves
-   // its immutable captured command invalid and consumes an authenticated slot.
-   if(release&&claim.mission.project_kind==='management'&&typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId==='string'){
-    const retryArgs={p_job:claim.job.id,p_lease:claim.job.lease,p_release:release,p_generation:observedReleaseGeneration,p_deployment:process.env.VERCEL_DEPLOYMENT_ID??'',p_detail:piece(error instanceof Error?error.message:String(error),0,600)};
-    const queue=()=>rpc<boolean>('project_org_package_retry_invalid_response',retryArgs);
-    if(await queue().catch(()=>queue()).catch(()=>false))return {jobId:claim.job.id,status:'retrying_invalid_response'};
-   }
    if(error instanceof ManagementCommandRejection){
     const result={detail:error.message,managementCommandRejection:error.evidence};
     const terminal={p_id:claim.job.id,p_lease:claim.job.lease,p_result:result,p_children:[],p_status:'failed',p_mission_status:'blocked',p_final:null};
@@ -664,7 +591,7 @@ export async function runMissionBatch(model=missionModel){
    const partial=error instanceof MissionModelFailure?error.partial:{};
    // The reading of the repository is saved before the text is written, so the next attempt has the whole time for the text.
    const readingTookTheTime=/execution time window exhausted/i.test(detail)&&['compose','revise'].includes(claim.job.role)&&Boolean((claim.mission.project_evidence as {repositoryReading?:unknown}|null)?.repositoryReading);
-   const retry=typeof (claim.mission.project_evidence as {packageExecutionAuthorizationId?:unknown}|null)?.packageExecutionAuthorizationId!=='string'&&claim.mission.id!=='b7c2e557-83e1-41cb-b174-bdb0d77d12e5'&&!directorRecoveryRelease(claim)&&!checkpointFailed&&!unresolvedProvider&&(reconcileAcceptedDevelopment||(invalidSpecification&&claim.job.attempts<3)||(claim.job.attempts<(claim.job.result?.startCapacity?3:2)&&(recoverableEdits||invalidContract||truncatedGameSpecification||transientProvider||transientTransport||readingTookTheTime)));
+   const retry=!checkpointFailed&&!unresolvedProvider&&(reconcileAcceptedDevelopment||(invalidSpecification&&claim.job.attempts<3)||(claim.job.attempts<(claim.job.result?.startCapacity?3:2)&&(recoverableEdits||invalidContract||truncatedGameSpecification||transientProvider||transientTransport||readingTookTheTime)));
    // Nothing is decided while the size of a saved draft is unknown. The assignment waits without using an attempt.
    const status=acceptedRun||partial.startCapacityUnavailable===true?'waiting_external':retry?'queued':'failed';
    // Findings and numbers belong to the draft they were made for. Another draft does not inherit them, and a draft that waits keeps all of its record.
@@ -680,5 +607,5 @@ export async function runMissionBatch(model=missionModel){
  // The pass ends when every step has ended, also when the failure of one of them could not be saved.
  await Promise.allSettled(steps);
  const outcomes=await Promise.all(steps);
- return{claimed:claims.length,outcomes,...(releaseFence?{releaseFence}:{})};
+ return{claimed:claims.length,outcomes};
 }

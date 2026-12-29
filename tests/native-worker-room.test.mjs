@@ -138,8 +138,8 @@ async function gateway({worker=NATIVE_WORKER,count=()=>12000,answer=()=>({body:s
  const upstream=async body=>{log.asked.push(body);if(provider)return provider(body);const reply=answer(log.asked.length,body);return {providerRequestId:'resp_synthetic',actualTokens:reply.usage.total_tokens,contentType:'text/event-stream',...reply};};
  upstream.countInputTokens=async body=>{log.counted.push(body);const inputTokens=count(log.counted.length,body);
   if(inputTokens>120000)throw Object.assign(Error('GATEWAY_INPUT_COUNT_INVALID'),{requestTooLarge:true});return {inputTokens,requestHash:digest(body)};};
- const db={rpc:async(name,args)=>{if(name==='benchmark_gateway_execution_live')return {data:live(log.asked.length)};log.reserved.push(args.p_tokens);return {data:'operation-'+log.reserved.length};}};
- const server=createNativeHttpBridge({db,grantToken:'x'.repeat(48),trialId:'trial',executionEpoch:1,providerNamespace:'openai-responses',upperTokens,upstream,recordReceipt:async receipt=>log.settled.push(receipt.actualTokens),
+ const db={rpc:async(name,args)=>{if(name==='developer_gateway_execution_live')return {data:live(log.asked.length)};log.reserved.push(args.p_tokens);return {data:'operation-'+log.reserved.length};}};
+ const server=createNativeHttpBridge({db,grantToken:'x'.repeat(48),developerProjectId:'trial',executionEpoch:1,providerNamespace:'openai-responses',upperTokens,upstream,recordReceipt:async receipt=>log.settled.push(receipt.actualTokens),
   clientToken:token,requireInputCount:true,onFailure:kind=>log.failures.push(kind),...(worker?{worker}:{}),...rest});
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
  const url='http://127.0.0.1:'+server.address().port+'/v1';
@@ -211,7 +211,7 @@ test('reasoning is recognized in the text of its own event, however the provider
 
 test('without a provider count the reply shrinks by the size of the request itself',async()=>{
  const asked=[],reserved=[],upstream=async body=>{asked.push(body);return {providerRequestId:'resp_synthetic',actualTokens:5,usage:usageOf(3,2),contentType:'text/event-stream',body:stream([message('x')],usageOf(3,2))};};
- const forward=(text,replyTokens)=>forwardAuthorizedModelRequest({db:{rpc:async(name,args)=>{if(name==='benchmark_gateway_execution_live')return {data:true};reserved.push(args.p_tokens);return {data:'op'};}},grantToken:'x'.repeat(48),trialId:'trial',executionEpoch:1,model,
+ const forward=(text,replyTokens)=>forwardAuthorizedModelRequest({db:{rpc:async(name,args)=>{if(name==='developer_gateway_execution_live')return {data:true};reserved.push(args.p_tokens);return {data:'op'};}},grantToken:'x'.repeat(48),developerProjectId:'trial',executionEpoch:1,model,
   requestBody:{model,input:text},upperTokens:120000,upstream,providerNamespace:'openai-responses',recordReceipt:async()=>{},reasoningProvenance:createNativeReasoningProvenance(),replyTokens});
  await forward('short',32000);assert.equal(asked[0].max_output_tokens,32000);
  await forward('x'.repeat(100000),32000);assert.ok(asked[1].max_output_tokens<20000&&asked[1].max_output_tokens>=4096);assert.ok(reserved[1]<=120000);
@@ -382,7 +382,7 @@ test('after a request that the provider did not answer the round goes on with a 
  const stopped=await run([status(500),done],{live:asked=>asked<1});assert.deepEqual([stopped.status,stopped.asked.length,stopped.failures],[403,1,['authorization']]);
  // The database may be away for a moment as well. A reservation without an answer may exist, so it stays counted; a refused
  // one ends the round, and so does a question about the grant that was answered with no.
- const reserving=answers=>{let n=0;return {db:{rpc:async name=>name==='benchmark_gateway_execution_live'?{data:true}:answers[Math.min(n++,answers.length-1)]}};};
+ const reserving=answers=>{let n=0;return {db:{rpc:async name=>name==='developer_gateway_execution_live'?{data:true}:answers[Math.min(n++,answers.length-1)]}};};
  const away={data:null,error:{message:'TypeError: fetch failed'},status:0},here={data:'operation',error:null,status:200},no={data:null,error:{message:'denied'},status:400};
  const waited=await run([done],reserving([away,{...away,status:503},here]));
  assert.deepEqual([waited.status,waited.said,waited.asked.length,waited.settled,waited.failures,waited.round.calls],[200,'done',1,[5],[],3]);
@@ -442,7 +442,7 @@ test('the call to the provider waits through silence, follows no redirect and en
   await assert.rejects(ask('/broken'),/aborted|reset|hang up/i);await assert.rejects(ask('/never',50),/abort|timeout/i);
  }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
  await assert.rejects(ask('/v1/responses'),/ECONNREFUSED/);
- assert.match(read('scripts/benchmark/native-development-host.mjs'),/replySeconds:worker\.replySeconds,pauses:worker\.pauses,fetchImpl:patientFetch/);
+ assert.match(read('scripts/benchmark/native-development-host.mjs'),/replySeconds:NATIVE_WORKER\.replySeconds,pauses:NATIVE_WORKER\.pauses,fetchImpl:patientFetch/);
  assert.match(read('scripts/benchmark/native-sdk-input-count-probe.mjs'),/fetchImpl:patientFetch/,'the qualification asks the real provider the same way');
 });
 
@@ -473,13 +473,11 @@ test('a worker knows that its conversation keeps only its handoff, and works par
  assert.match(NATIVE_HANDOFF_REQUEST,/the session ID of one that still runs/);
 });
 
-test('the host makes a worker of every phase under a delivery plan and of no other run',()=>{
+test('the host makes a worker of every phase',()=>{
  const host=read('scripts/benchmark/native-development-host.mjs'),child=read('scripts/benchmark/native-development-child.mjs');
- assert.match(host,/const worker=planGated&&!forecastRules\?NATIVE_WORKER:null;/);
- assert.ok(host.indexOf('const worker=')>host.lastIndexOf('forecastRules=true'),'the kind of the run is decided before');
- assert.match(host,/createResponsesProvider\(\{[^}]*\.\.\.\(worker\?\{replySeconds:worker\.replySeconds,pauses:worker\.pauses,fetchImpl:patientFetch\}:\{\}\)\}\)/);
- assert.match(host,/phaseBudget,worker,/);
- assert.match(host,/,\.\.\.\(worker\?\['--setenv','KATIE_NATIVE_WORKER','1'\]:\[\]\)/);
+ assert.match(host,/createResponsesProvider\(\{[^}]*replySeconds:NATIVE_WORKER\.replySeconds,pauses:NATIVE_WORKER\.pauses,fetchImpl:patientFetch\}\)/);
+ assert.match(host,/phaseBudget,worker:NATIVE_WORKER,/);
+ assert.match(host,/,'--setenv','KATIE_NATIVE_WORKER','1'/);
  assert.match(child,/const worker=process\.env\.KATIE_NATIVE_WORKER==='1'\?NATIVE_WORKER:null;/);
  assert.match(child,/nativeCodexConfig\(gateway,worker,phase\)/);assert.match(child,/nativePromptRequest\(readFileSync\('\/trusted\/AGENT_REQUEST\.md','utf8'\),worker\)/);assert.match(child,/reviewImages,unchanged,worker:worker&&restored\?\{\.\.\.worker,unchangedTurns:1\}:worker,/);
  // The real SDK does it in the real container, and the real provider counts the requests that come out of it.

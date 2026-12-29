@@ -94,11 +94,8 @@ export function projectAssessmentEvidence(p:Project,history:Array<{phase:string;
  const proof=v?{
   head:outcome?.head,taskId:outcome?.taskId,
   verification:{pullRequest:v.pullRequest,observedHeadSha:v.observedHeadSha,testedHeadSha:v.testedHeadSha,reviewedHeadSha:v.reviewedHeadSha,baseSha:v.baseSha,
-   ...(v.reviewSettlement?{reviewSettlement:v.reviewSettlement,sourceTreeSha:v.sourceTreeSha,validation:v.validation}:{}),
    projectAcceptance:v.projectAcceptance,...(v.visualReview?{visualReview:v.visualReview}:{}),changedFileCount:files.length,changedFiles:[] as Record<string,unknown>[],omittedFileCount:0,
-   sourceNote:v.reviewSettlement
-    ?'Bounded actual source excerpts. The immutable candidate identifies the complete Git diff; the authenticated review settlement and original failed workflow receipt are recorded with the saved task. The settlement accepts the technical review without representing the failed workflow as successful. Missing excerpts are not missing implementation.'
-    :'Bounded actual source excerpts; the complete independently reviewed diff and original receipts remain on the saved PR/task. Missing excerpts are not missing implementation.'}
+   sourceNote:'Bounded actual source excerpts; the complete independently reviewed diff and original receipts remain on the saved PR/task. Missing excerpts are not missing implementation.'}
  }:null;
  const result={milestones:history,approvedFinalContract:p.spec.finalContract,approvedScopeHash:p.approved_hash,finalIntegratedEvidence:proof,preview:p.preview,...(visualAcceptance?{visualAcceptance}:{}),...(p.spec.game?{gameRules:p.spec.game.rules}:{})};
  const review=v?.visualReview as Record<string,unknown>|undefined;
@@ -115,11 +112,11 @@ export function projectAssessmentEvidence(p:Project,history:Array<{phase:string;
   if(newest.length<history.length)Object.assign(result,{milestones:newest,earlierRunsNotShown:history.length-newest.length});
  }
  // The deployed page passed the checks of the pull request again. Without room for both lists, the one of the page stands for
- // both. The database compares the receipt of a retained review settlement, so that one stays whole.
+ // both.
  type Checks={checks?:Array<{name:string;passed:boolean}>}|undefined;
  const tested=v?.projectAcceptance as Checks,deployed=(p.preview?.browserAcceptance as Checks)?.checks;
  const once=`All ${tested?.checks?.length} checks of approvedFinalContract passed on the pull request. preview.browserAcceptance.checks names each of them as it passed again on the deployed page; the list of the pull request stays saved with its task.`;
- if(size(result)>ASSESSMENT_LIMIT&&proof&&!v?.reviewSettlement&&tested?.checks&&size(tested.checks)>size(once)&&
+ if(size(result)>ASSESSMENT_LIMIT&&proof&&tested?.checks&&size(tested.checks)>size(once)&&
     tested.checks.every((check,index)=>check.passed&&deployed?.[index]?.passed&&check.name===deployed[index].name))
   proof.verification.projectAcceptance={...tested,checks:once};
  // The stop that follows states both numbers.

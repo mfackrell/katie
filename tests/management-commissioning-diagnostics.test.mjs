@@ -13,7 +13,7 @@ function fixture(sqlFailure=false){
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/missions/store':{rpc:async(name,args)=>{
   calls.push({name,args});
   if(name==='project_org_decide'&&sqlFailure)throw Error('Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"SMART estimated workload exceeds single-worker context, resources or execution window; decompose before dispatch"}');
-  return true;
+  return name!=='project_usage_metered';
  }}});
  const claim={mission:{id:randomUUID(),project_id:randomUUID(),project_kind:'management',calls:0},job:{id:randomUUID(),agent_id:manager.agent_id,lease:randomUUID(),payload:{organizationNodeId:manager.id}}};
  const contract={objective:'Bounded worker objective',deliverable:'One verified artifact',instruction:'Perform the bounded task',parentObjective:manager.objective,capability:'analysis',acceptance:[{criterion:'Criterion',evidence:'Verified evidence'}],inventory:[{item:'Known input',contextChars:123}],estimate:{basis:'declared_inventory',rationale:'Declared work',uncertainty:'Measured estimate only',tokens:100,seconds:30},paths:[],tokens:200,maxAssignments:2,deadline:'2026-11-16T18:00:00Z'};

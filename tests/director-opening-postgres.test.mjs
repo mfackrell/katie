@@ -257,13 +257,13 @@ test('an area counts only through a direct report of this Director, and only for
 
 test('the Director is told how its opening is accepted before it decides', () => {
   const {MANAGEMENT_INSTRUCTION, assertManagementCommands} = modules()('@/lib/projects/organization');
-  assert.match(MANAGEMENT_INSTRUCTION, /appoint them all the same\. Declare only areas you staff: the Project Director's ready is refused while nobody is appointed and until a direct report, a worker or a Functional Director, holds exactly each declared area\./);
-  assert.match(MANAGEMENT_INSTRUCTION, /If directWorkerIds is empty, do NOT issue assign, authorize_assignment or commission_package; first appoint the workers you need, unless a direct manager of yours staffs that work\./);
+  assert.match(MANAGEMENT_INSTRUCTION, /appoint them all the same\. Declare only areas you staff: the Project Director's ready is refused while nobody is appointed and until a direct worker holds exactly each declared area\./);
+  assert.match(MANAGEMENT_INSTRUCTION, /If directWorkerIds is empty, do NOT issue assign, authorize_assignment or commission_package; first appoint the workers you need\./);
   assert.match(MANAGEMENT_INSTRUCTION, /Missing workers alone are no reason for an exception: raise one only when your own tools, tokens or deadline do not cover the appointment\./);
-  assert.match(MANAGEMENT_INSTRUCTION, /The Project Director appoints only kind worker with managementLevel worker, or kind manager with managementLevel functional_director\./);
+  assert.match(MANAGEMENT_INSTRUCTION, /appoint: \{action:"appoint",kind:"worker",managementLevel:"worker"/);
   assert.match(MANAGEMENT_INSTRUCTION, /Assigned work carries this contract and starts by itself once the Project Director's opening is complete; it needs no authorize_assignment\./);
   assert.match(MANAGEMENT_INSTRUCTION, /A rejected decision stored none of its commands, not even the correct ones: send the whole corrected decision again\./);
   const director = {id: 'd', kind: 'project_director', management_level: 'project_director'};
-  assertManagementCommands(director, [], [{action: 'appoint', kind: 'worker', managementLevel: 'worker'}, {action: 'appoint', kind: 'manager', managementLevel: 'functional_director'}]);
-  assert.throws(() => assertManagementCommands(director, [], [{action: 'appoint', kind: 'manager', managementLevel: 'manager'}]), /Project Director appoints direct workers or Functional Directors/);
+  assertManagementCommands(director, [], [{action: 'appoint', kind: 'worker', managementLevel: 'worker'}]);
+  for (const managementLevel of ['functional_director', 'manager', 'supervisor']) assert.throws(() => assertManagementCommands(director, [], [{action: 'appoint', kind: 'manager', managementLevel}]), /The Project Director appoints workers only/);
 });

@@ -227,8 +227,8 @@ test('the coding start that the worker makes has exactly the measured sizes, and
     assert.deepEqual(projectMarkerContext(developmentBinding(waiting, command.tasks.development.paths), models), context, label);
     const marker = projectMarker(context);
     const bytes = Buffer.from(marker.match(/katie-project: (\S+) -->/)[1], 'base64url').length;
-    // A dispatch chooses the model names, up to 40 characters each, and one kind of dispatch names a benchmark contract.
-    const widest = bytes + 40 - 'gpt-5.3-codex'.length + 40 - 'gpt-5.4'.length + ',"benchmarkContractHash":""'.length + 64;
+    // A dispatch chooses the model names, up to 40 characters each.
+    const widest = bytes + 40 - 'gpt-5.3-codex'.length + 40 - 'gpt-5.4'.length;
     const actual = {'development.objective': mission.objective_chars, 'development.evidence': mission.evidence_chars, 'development.input': [...input].length, 'development.marker': widest};
     assert.deepEqual(predicted, actual, label);
 

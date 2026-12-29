@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
-import {loadRecoveryDiagnostics,captureRecoveryEvidence,loadRejectedRetainedCheckpointDiagnostics} from '../scripts/benchmark/native-wip-recovery.mjs';
+import {loadRecoveryDiagnostics,captureRecoveryEvidence} from '../scripts/benchmark/native-wip-recovery.mjs';
 import {checkpointEvidenceDigest,checkpointEvidenceStore} from '../scripts/benchmark/native-checkpoint-evidence.mjs';
 import {NATIVE_RUN_POLICY} from '../scripts/benchmark/native-run-policy.mjs';
 
@@ -232,10 +232,9 @@ test('a host that was killed keeps the work it saved, and a run that completed i
 
 test('what a record must prove depends on the authority it names, for its storage as for its later use',async()=>{
  // Under a delivery plan a candidate that failed its checks is repaired without a review of its own: that work is kept.
- // A benchmark needs the review of its candidate, so the same record without that authority is not stored. A provider
- // run has a judge of its own for its record, which is stored as it always was.
+ // A benchmark needs the review of its candidate, so the same record without that authority is not stored.
  const detail='two stages failed';
- for(const [authorityKind,status] of [['ordinary-developer','stored'],[undefined,'unavailable'],['provider-execution','stored']]){
+ for(const [authorityKind,status] of [['ordinary-developer','stored'],[undefined,'unavailable']]){
   const f=fixture(),store=memoryStore(),d=JSON.parse(f.state.text);
   Object.assign(d.wipCheckpoint,{authorityKind,phase:'repair',reviewFindings:'',lastCompleted:{checkpointSha:completed,phase:'review',modelCall:{sequence:2},
    verification:{head:completed,passed:false,detailDigest:createHash('sha256').update(JSON.stringify(detail)).digest('hex')},
@@ -277,12 +276,9 @@ test('the database access object sends exactly the documented arguments and expo
  await assert.rejects(checkpointEvidenceStore({rpc:async()=>({data:null,error:{message:'boom\nsecond line'}})}).read({taskId:'t',runId:'1'}),/^Error: CHECKPOINT_EVIDENCE_UNAVAILABLE: boom second line$/);
 });
 
-test('historical retained-archive readers stay artifact-only and the general loader names no particular run',()=>{
+test('the general loader names no particular run',()=>{
  const source=readFileSync(new URL('../scripts/benchmark/native-wip-recovery.mjs',import.meta.url),'utf8');
  const loader=source.slice(source.indexOf('async function storedRecoveryDiagnostic'),source.indexOf('async function loadTrustedRecoveryDiagnostic'));
  const capture=source.slice(source.indexOf('export async function captureRecoveryEvidence'),source.indexOf('function validateDiagnostic'));
  for(const text of [loader,capture]){assert.ok(text.length>200);assert.doesNotMatch(text,/[0-9]{9,}|[a-f0-9]{40}/,'no run, artifact or commit identifiers');}
- assert.match(source,/const store=!retained&&typeof input\.evidence\?\.read==='function'\?input\.evidence:null;/);
- assert.equal(typeof loadRejectedRetainedCheckpointDiagnostics,'function');
- assert.match(source,/loadTrustedRecoveryDiagnostic\(\{task,repository,github,retainedArchive\}\)/,'the retained-archive reader passes no evidence store');
 });

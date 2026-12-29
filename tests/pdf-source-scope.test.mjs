@@ -44,7 +44,7 @@ for(const message of ['Read annual report.pdf','Read “annual report.pdf”','R
 
 async function run(message,fresh,timelineActive=false,timelineClarification,saved=[]){
  const inspected=[],inspectedTasks=[],analysisTasks=[],retained=[],sources=new Map();
- const fixture={...load('lib/providers/openai-cache.ts'),workflowTimestamp:()=>new Date().toISOString(),benchmarkRelay:false,imageFollowup:null,benchmarkIntake:false,...scope,Error,...load('lib/uploads/pdf-inventory.ts'),newAttachments:fresh,message,pdfSourceTask:message,pdfTaskContext:null,pdfProgress:{projectContext:null},timelineActive,timelineSelection:{clarification:timelineClarification},mediaMemory:null,savedVideoFollowUp:null,
+ const fixture={...load('lib/providers/openai-cache.ts'),workflowTimestamp:()=>new Date().toISOString(),imageFollowup:null,...scope,Error,...load('lib/uploads/pdf-inventory.ts'),newAttachments:fresh,message,pdfSourceTask:message,pdfTaskContext:null,pdfProgress:{projectContext:null},timelineActive,timelineSelection:{clarification:timelineClarification},mediaMemory:null,savedVideoFollowUp:null,
   ...documentIntent,documentProduction:documentIntent.documentRequest(message),
   // PDF ownership/source selection runs independently of still-image inference.
   standaloneImageObservation:false,observeImages:async()=>{},retainedImageDescriptors:new Map(),
@@ -361,7 +361,7 @@ test('early task identity classification respects PDF source authorization befor
    ${part('    let contextClassification:', '    const pdfReviewContinuation =')}
    return pdfProgress;
   })()`),{
-   developerConversation:false,isProjectResumeIntent:()=>false,boundDeveloperModification:false,savedBenchmarkProject:null,benchmarkRelay:false,imageFollowup:null,benchmarkIntake:false,...scope,...task,Map,Set,priorTaskProgress,message,newAttachments:fresh,catalog:[],timelineActive:false,
+   developerConversation:false,isProjectResumeIntent:()=>false,boundDeveloperModification:false,savedDeveloperProject:null,imageFollowup:null,...scope,...task,Map,Set,priorTaskProgress,message,newAttachments:fresh,catalog:[],timelineActive:false,
    startProjectIntent:text=>/^Help me (?:apply|prepare a proposal)\b/i.test(text),followupProjectIntent:()=>false,
    attachmentHistory:[],freshVideoReferences:[],taskProgressUserMessageId:'current-turn',
    request:{headers:{get:()=> 'test-request'}},currentAgentTask:()=>null,

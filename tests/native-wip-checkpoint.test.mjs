@@ -31,15 +31,15 @@ test('two incomplete repair writes survive admission denial and runner deletion,
  const f=fixture(t),completed=f.implementation(),wip=createNativeWipCheckpointer(f.options);
  f.file('app/pilot/a.mjs','unfinished repair a');f.file('app/pilot/b.mjs','unfinished repair b');f.file('app/pilot/engine.mjs','new repair file');
  const indexBefore=f.git('write-tree');let saved,provider=0;const calls=[];
- const server=createNativeHttpBridge({db:{rpc:async name=>{calls.push(name);return {data:name==='benchmark_gateway_execution_live'?true:null,error:null};}},
-  grantToken:'fixture-'.repeat(8),trialId:'trial',executionEpoch:2,providerNamespace:'fixture',upperTokens:100,
+ const server=createNativeHttpBridge({db:{rpc:async name=>{calls.push(name);return {data:name==='developer_gateway_execution_live'?true:null,error:null};}},
+  grantToken:'fixture-'.repeat(8),developerProjectId:'trial',executionEpoch:2,providerNamespace:'fixture',upperTokens:100,
   clientToken:'fixture-client-token',upstream:Object.assign(async()=>{provider++;},{nonbillableFixture:true}),recordReceipt:async()=>assert.fail('no receipt expected'),
   beforeRequest:()=>{saved=wip.save({phase:'repair',reviewFindings:'Fix a and b',lastCompleted:{phase:'review',checkpointSha:completed,modelCall:{requestKey:'historical-call',actualTokens:123}}});}
  });
  await new Promise(r=>server.listen(0,'127.0.0.1',r));
  try{const response=await fetch(`http://127.0.0.1:${server.address().port}/v1/responses`,{method:'POST',headers:{authorization:'Bearer fixture-client-token'},body:JSON.stringify({model:'fixture',input:'continue'})});assert.equal(response.status,403);}
  finally{await new Promise(r=>server.close(r));}
- assert.equal(provider,0);assert.deepEqual(calls,['benchmark_gateway_execution_live','benchmark_grant_reserve']);
+ assert.equal(provider,0);assert.deepEqual(calls,['developer_gateway_execution_live','developer_native_reserve']);
  assert.equal(f.git('rev-parse','HEAD'),completed);assert.equal(f.git('write-tree'),indexBefore);
  assert.equal(f.command(f.root,'--git-dir='+f.remote,'rev-parse','refs/heads/completed'),completed);
  rmSync(f.repo,{recursive:true,force:true}); // The entire runner is gone.
@@ -91,7 +91,7 @@ test('task-specific tests checkpoint inside approved source scope; repository te
 
 test('snapshot failure blocks admission and provider; unauthenticated requests cannot trigger snapshots',async t=>{
  let checkpoints=0,admissions=0,provider=0;
- const server=createNativeHttpBridge({db:{rpc:async()=>{admissions++;}},grantToken:'fixture-'.repeat(8),trialId:'trial',executionEpoch:1,
+ const server=createNativeHttpBridge({db:{rpc:async()=>{admissions++;}},grantToken:'fixture-'.repeat(8),developerProjectId:'trial',executionEpoch:1,
   providerNamespace:'fixture',upperTokens:100,clientToken:'fixture-client-token',upstream:async()=>{provider++;},recordReceipt:async()=>{},
   beforeRequest:()=>{checkpoints++;throw Error('NATIVE_WIP_CHECKPOINT_DENIED');}});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));

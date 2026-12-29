@@ -1,4 +1,3 @@
-import {assertTask4aSuccessorRequest} from './task4a-successor-envelope.mjs';
 import {admitNativeRequest,nativeAdmissionError} from './native-request-admission.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 
@@ -11,21 +10,20 @@ export const tokenDigest=token=>{
  return createHash('sha256').update(token).digest('hex');
 };
 export async function forwardAuthorizedModelRequest({
- db,grantToken,trialId,executionEpoch,model,requestBody,
- upperTokens,upstream,providerNamespace,recordReceipt,fullMission=false,reasoningProvenance,imageProvenance,requireInputCount=false,developerProjectId=null,task4a=false,successorEnvelope=null,phaseBudget=null,replyTokens=null,smallestReply=SMALLEST_REPLY
+ db,grantToken,executionEpoch,model,requestBody,
+ upperTokens,upstream,providerNamespace,recordReceipt,reasoningProvenance,imageProvenance,requireInputCount=false,developerProjectId=null,phaseBudget=null,replyTokens=null,smallestReply=SMALLEST_REPLY
 }){
  if(!db||typeof db.rpc!=='function'||typeof upstream!=='function'||
-    typeof recordReceipt!=='function'||(!trialId&&!developerProjectId)||(trialId&&developerProjectId)||!providerNamespace||
-    !Number.isSafeInteger(upperTokens)||upperTokens<=0||
-    (task4a&&!developerProjectId)||!Number.isSafeInteger(executionEpoch)||executionEpoch<=0)
+    typeof recordReceipt!=='function'||!developerProjectId||!providerNamespace||
+    !Number.isSafeInteger(upperTokens)||upperTokens<=0||!Number.isSafeInteger(executionEpoch)||executionEpoch<=0)
   throw Error('GATEWAY_CONFIGURATION_INVALID');
  // Every actual attempt has its own operation identity. No SDK turn-level
  // accounting and no "attested=true" substitute for DB reservation.
  // The question whether the grant is live changes nothing, so it is asked again when it was not answered. Without an
  // answer the call is refused like without a grant, but only the answer false is a stopped grant.
  const assertLive=async()=>{
-  const question=()=>db.rpc(task4a?'task4a_native_live':developerProjectId?'developer_gateway_execution_live':'benchmark_gateway_execution_live',{
-   p_digest:tokenDigest(grantToken),...(developerProjectId?{p_project:developerProjectId}:{p_trial:trialId}),p_epoch:executionEpoch
+  const question=()=>db.rpc('developer_gateway_execution_live',{
+   p_digest:tokenDigest(grantToken),p_project:developerProjectId,p_epoch:executionEpoch
   });
   let live=await question();
   for(let attempt=1;live.error&&attempt<3;attempt++){await new Promise(resolve=>setTimeout(resolve,attempt*2000));live=await question();}
@@ -38,7 +36,6 @@ export async function forwardAuthorizedModelRequest({
  // span fewer than one byte), plus output and a protocol safety margin.
  // Nontext inputs require a separate verified tokenizer/cost bound.
  const syntheticFixture=upstream.nonbillableFixture===true;
- if(successorEnvelope&&(!task4a||!requireInputCount||syntheticFixture))throw Error('TASK4A_SUCCESSOR_COUNT_REQUIRED');
  if(!requestBody||typeof requestBody!=='object'||Array.isArray(requestBody))
   throw nativeAdmissionError('request-object',requestBody);
  // `replyTokens` (plan-governed runs): what one reply may hold, its reasoning included, where the request leaves room for it.
@@ -73,7 +70,7 @@ export async function forwardAuthorizedModelRequest({
   // every reply: counted a second time at the size of a whole reply, a few of them would fill any request.
   const opaqueTokens=replyTokens===null?admission.opaqueTokens:0;
   fitReply(inputTokens+opaqueTokens);
-  admissionTokens=successorEnvelope?assertTask4aSuccessorRequest({envelope:successorEnvelope,inputTokens,opaqueTokens,outputTokens:outputCap}):inputTokens+opaqueTokens+outputCap+PROTOCOL_HEADROOM;
+  admissionTokens=inputTokens+opaqueTokens+outputCap+PROTOCOL_HEADROOM;
   if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled')console.log('NATIVE_GATEWAY_INPUT_COUNT',JSON.stringify({inputTokens,opaqueHeadroom:opaqueTokens,outputCap,protocolHeadroom:PROTOCOL_HEADROOM,reservationTokens:admissionTokens,requestHash}));
  }
  if(!Number.isSafeInteger(admissionTokens)||admissionTokens>upperTokens)
@@ -81,8 +78,8 @@ export async function forwardAuthorizedModelRequest({
  const key=randomUUID();
  // Per-phase plan caps (calls, tokens): a request over the cap is denied before any reservation exists.
  phaseBudget?.admit(key,admissionTokens);
- const {data:id,error,status}=await db.rpc(task4a?'task4a_native_reserve':developerProjectId?'developer_native_reserve':fullMission?'benchmark_full_native_reserve':'benchmark_grant_reserve',{
-  p_digest:tokenDigest(grantToken),...(developerProjectId?{p_project:developerProjectId}:{p_trial:trialId}),p_epoch:executionEpoch,
+ const {data:id,error,status}=await db.rpc('developer_native_reserve',{
+  p_digest:tokenDigest(grantToken),p_project:developerProjectId,p_epoch:executionEpoch,
   p_request_key:key,p_model:model,p_tokens:admissionTokens
  });
  // Without an answer the reservation may exist: it stays counted, it is not asked for twice, and no call is made.

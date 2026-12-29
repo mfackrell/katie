@@ -26,8 +26,10 @@ const message=text=>({id:'msg_synthetic',type:'message',role:'assistant',status:
 async function gateway({caps,roundEnd,answer=()=>sse(message('synthetic reply')),forward,port=0}){
  const budget=createNativePhaseBudget(),failures=[],provider={calls:0};
  budget.begin({phase:'repair',budget:'repair',caps});
- const server=createNativeHttpBridge({clientToken:token,onFailure:kind=>failures.push(kind),...(roundEnd===undefined?{}:{roundEnd}),
-  providerExecutionForward:forward??(async body=>{const key='request-'+(provider.calls+1);budget.admit(key,10);provider.calls++;const reply=answer(provider.calls,body);budget.settle(key,5);return reply;})});
+ const upstream=Object.assign(async body=>{provider.calls++;return {providerRequestId:'synthetic-'+provider.calls,actualTokens:5,...answer(provider.calls,body)};},{nonbillableFixture:true});
+ const db={rpc:async name=>{if(forward)return forward();return name==='developer_gateway_execution_live'?{data:true}:{data:'operation-'+(provider.calls+1)};}};
+ const server=createNativeHttpBridge({db,grantToken:'x'.repeat(48),developerProjectId:'project',executionEpoch:1,providerNamespace:'synthetic',upperTokens:10,upstream,recordReceipt:async()=>{},
+  phaseBudget:budget,clientToken:token,onFailure:kind=>failures.push(kind),...(roundEnd===undefined?{}:{roundEnd})});
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
  const base='http://127.0.0.1:'+server.address().port+'/v1';
  return {budget,failures,provider,base,close:()=>new Promise(resolve=>server.close(resolve)),
@@ -114,8 +116,8 @@ test('only the per-round budget of a streamed request ends a round; every other 
 
 test('the host ends only writing rounds of a delivery plan this way and tells every phase its request allowance',()=>{
  const host=read('scripts/benchmark/native-development-host.mjs');
- assert.match(host,/roundEnd:\(\)=>planGated&&!forecastRules&&\['implementation','repair'\]\.includes\(capacityPhase\)/);
- assert.match(host,/planGated&&!forecastRules&&Number\.isSafeInteger\(phaseBudget\.snapshot\(\)\?\.maxCalls\)\?\['--setenv','KATIE_NATIVE_ROUND_CALLS',String\(phaseBudget\.snapshot\(\)\.maxCalls\)\]:\[\]/);
+ assert.match(host,/roundEnd:\(\)=>\['implementation','repair'\]\.includes\(capacityPhase\)/);
+ assert.match(host,/Number\.isSafeInteger\(phaseBudget\.snapshot\(\)\?\.maxCalls\)\?\['--setenv','KATIE_NATIVE_ROUND_CALLS',String\(phaseBudget\.snapshot\(\)\.maxCalls\)\]:\[\]/);
  const bridge=read('scripts/benchmark/native-http-bridge.mjs');
  assert.match(bridge,/error\?\.message==='GATEWAY_PHASE_BUDGET_EXHAUSTED'&&body\?\.stream===true&&roundEnd\(\)===true/);
  assert.match(bridge,/roundEnd=\(\)=>false/,'ending a round is opt-in');

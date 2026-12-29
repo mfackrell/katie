@@ -2,13 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,createHmac} from 'node:crypto';
 import {encodeDeveloperHandoff,readDeveloperHandoff} from '../scripts/benchmark/developer-dispatch-contract.mjs';
-import {readNativeHandoff} from '../scripts/benchmark/native-dispatch-contract.mjs';
 const now=1700000000000,key='synthetic-only-owner-handoff-key-no-provider-access';
 const payload=()=>({taskId:randomUUID(),projectId:randomUUID(),approvalId:randomUUID(),accountId:randomUUID(),scopeHash:'a'.repeat(64),contractHash:'b'.repeat(64),baselineSha:'c'.repeat(40),releaseSha:'d'.repeat(40),expiresAt:now+1000});
 test('ordinary signed authority roundtrips without benchmark identity',()=>{
  const p=payload(),text=encodeDeveloperHandoff(p,key,now),read=readDeveloperHandoff(text,key,now);
  assert.deepEqual(read,{version:1,authorityKind:'ordinary-developer',...p});assert.ok(Object.isFrozen(read));
- assert.throws(()=>readNativeHandoff(text,key,now),/MISSING/);
 });
 test('ordinary handoffs reject stale, unsigned, duplicate and mixed authority',()=>{
  const text=encodeDeveloperHandoff(payload(),key,now);

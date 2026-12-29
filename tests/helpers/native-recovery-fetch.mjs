@@ -1,18 +1,23 @@
 // Test-only transport redirect. Loaded ONLY by the disposable host subprocess;
 // never copied into the SDK/application sandbox or imported by production.
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import https from 'node:https';
 const endpoint=process.env.KATIE_RECOVERY_FIXTURE_ENDPOINT;
 assert.match(endpoint??'',/^http:\/\/127\.0\.0\.1:\d+$/);
 const transport=globalThis.fetch;
 let adaptiveChild=null;
-globalThis.fetch=async(input,init)=>{
- const url=new URL(typeof input==='string'||input instanceof URL?input:input.url);
+const redirect=target=>{
+ const url=new URL(target);
  assert.ok(['api.openai.com','barclcqataqyvifoeyop.supabase.co'].includes(url.hostname),'Unexpected outbound destination');
  if(process.env.KATIE_TEST_ADAPTIVE_INTERRUPTION==='repair2'&&url.pathname.endsWith('/input_tokens')&&fs.existsSync('app/pilot/added.ts')){
   adaptiveChild?.kill('SIGTERM');throw Error('Synthetic runner interruption after durable repair writes, before admission');
  }
- return transport(endpoint+'/'+(url.hostname==='api.openai.com'?'provider':'database')+url.pathname+url.search,init);
+ return endpoint+'/'+(url.hostname==='api.openai.com'?'provider':'database')+url.pathname+url.search;
 };
+globalThis.fetch=async(input,init)=>transport(redirect(typeof input==='string'||input instanceof URL?input:input.url),init);
+// The host asks the provider through node:https, which waits longer for a silent answer than fetch does.
+https.request=(target,options,answered)=>http.request(redirect(target),options,answered);
 
 // Observe the real verifier output immediately before normal host cleanup.
 // No verifier result is replaced and cleanup still executes synchronously.

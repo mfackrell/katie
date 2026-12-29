@@ -303,7 +303,7 @@ test('root-page project specification dispatch carries the exact approved cumula
 });
 
 test('a repair is dispatched with the approved milestone and its findings, read twice from the saved records',async()=>{
- const {unpackDevelopmentRequest}=await import('../scripts/request-envelope.mjs'),{gameFixture}=await import('./fixtures/game-project.mjs'),{PROVIDER_EXECUTION_MODEL:modelId}=await import('../scripts/benchmark/provider-execution-native.mjs');
+ const {unpackDevelopmentRequest}=await import('../scripts/request-envelope.mjs'),{gameFixture}=await import('./fixtures/game-project.mjs'),modelId='gpt-5.3-codex';
  const {digest}=modules()('@/lib/projects/contract'),fixture=gameFixture(),findings='TARGETED REPAIR ONLY. Fix these findings:\n1. State ✓: expected "Ready", received ""\n2. Keyboard: no visible focus';
  for(const profile of ['software','game']){
   const spec={name:'Root app',summary:'Renders its state',requirements:['Render the state'],allowedPaths:['app/page.tsx'],milestones:[{title:'App',instruction:'Build the root app',contract:fixture.contract}],finalContract:fixture.contract,...(profile==='game'?{game:fixture.game}:{})};

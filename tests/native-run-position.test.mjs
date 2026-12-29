@@ -497,11 +497,11 @@ test('a run that fails while the host prepares it is recorded with its stop, its
  // The host opens the guard as soon as its checkpoint functions exist and hands over to the run's own handlers
  // exactly where they start; both ends of a run record its position after the unfinished source of a phase.
  assert.match(host,/\nconst preserveRunPosition=\(\)=>\{\n(?: [^\n]*\n)+\};\n(?:\/\/[^\n]*\n)+let runHandled=false;\ntry\{\n/);
- assert.ok(host.includes('\nlet child=null,stopTimer=null,providerDeadlineTimer=null;\nrunHandled=true;\ntry{\n await new Promise(resolve=>server.listen(socket,resolve));'));
+ assert.ok(host.includes('\nlet child=null,stopTimer=null;\nrunHandled=true;\ntry{\n await new Promise(resolve=>server.listen(socket,resolve));'));
  assert.match(runEnd,/^ try\{preserveWip\(\);\}catch\{[^\n]*\}\n try\{preserveRunPosition\(\);\}catch\{[^\n]*\}\n$/);
  assert.match(preparationHandler,/^\n\}catch\(error\)\{\n(?: \/\/[^\n]*\n)+ if\(!runHandled\)\{\n[\s\S]*\n \}\n throw error;\n\}\n$/);
  assert.equal(host.split('preserveRunPosition();').length,3);
- const refused=line("if(!providerExecution&&(!Number.isSafeInteger(perRequestCap)||perRequestCap<=0))denied('invalid frozen request reservation');");
+ const refused=line("if(!Number.isSafeInteger(perRequestCap)||perRequestCap<=0)denied('invalid frozen request reservation');");
  const prepared=(f,options,stage)=>{
   const context=hostContext(f,options);Object.assign(context,{providerExecution:false,perRequestCap:0,stop:nativeStopError('run_time_exhausted','verification','no time left')});
   let thrown=null;

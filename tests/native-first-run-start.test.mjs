@@ -9,9 +9,8 @@ import {nativeCapacityFunctionAbsent,createNativePhaseBudget} from '../scripts/b
 // between classifying the task's history and recovering an earlier run, and the retry of an interrupted phase.
 const host=readFileSync(new URL('../scripts/benchmark/native-development-host.mjs',import.meta.url),'utf8');
 const between=(start,end)=>{const from=host.indexOf(start),to=host.indexOf(end,from);assert.ok(from>=0&&to>from,'host statements between '+start+' and '+end);return host.slice(from,to);};
-const follows=between('let ownerApprovedSuccessor=','if(proof.paidSuccessorId){');
-const historyEnd=' task4aPregrant=true;\n}\n';
-const decision=between(historyEnd,' let linkedEvidence=null;').slice(historyEnd.length);
+const follows=between('const ownerApprovedSuccessor=','// Inspect recovery before');
+const decision=between('let firstRunStart=false;',' const historicalReader=');
 const retry=between(' const safelyRunPhase=',' stopTimer=setInterval')+'\n safelyRunPhase("implementation");';
 
 const taskId='22222222-2222-4222-8222-222222222222',start='b'.repeat(40);
@@ -21,9 +20,9 @@ const denial=/^Error: NATIVE_HOST_DENIED: first-run baseline is not attested for
 
 // What the host decides before it restores anything or asks for its grant. `blocked` is the receipt an earlier
 // dispatch attempt of the task left behind, `previous` an earlier approval this one follows.
-async function decide({ordinary=true,checkpoint=baseline,attested={data:{...baseline},error:null},previous=null,refs=[],blocked=true,baseSha=start}={}){
+async function decide({checkpoint=baseline,attested={data:{...baseline},error:null},previous=null,refs=[],blocked=true,baseSha=start}={}){
  const calls=[];
- const context={ordinary,continuation:null,proof:{},providerExecution:false,task4aPregrant:false,priorRefs:refs,wipContext:{baseSha,baselineSha:start},
+ const context={priorRefs:refs,wipContext:{baseSha,baselineSha:start},
   approval:{id:'approval',previous_developer_approval_id:previous,developer_authority:{version:'ordinary-developer-v1',...(checkpoint?{checkpoint}:{})}},
   task:{id:taskId,external:blocked?{receipt:{outcome:'BLOCKED',run_id:123}}:{}},nativeCapacityFunctionAbsent,denied:message=>{throw Error('NATIVE_HOST_DENIED: '+message);},
   db:{rpc:async(name,args)=>{calls.push({name,args:{...args}});return attested;}},recovers:false};
@@ -35,7 +34,7 @@ async function decide({ordinary=true,checkpoint=baseline,attested={data:{...base
 async function interruptedPhase(ownerApprovedSuccessor,outcome={signal:'SIGKILL',code:null}){
  let runs=0,resets=0,admitted=0;
  const phaseBudget=createNativePhaseBudget(),caps={maxCalls:3,maxTokens:300};
- const context={providerExecution:false,task4a:false,ordinary:true,activeWipPhase:null,preserveWip:()=>{},pauseForCapacity:()=>{},forecastCapacity:async()=>{},latestCapacityForecast:{status:'indeterminate'},
+ const context={activeWipPhase:null,preserveWip:()=>{},pauseForCapacity:()=>{},forecastCapacity:async()=>{},latestCapacityForecast:{status:'indeterminate'},
   diagnostics:{capacityForecasts:[]},capacityCompletedStages:new Set(),capacityNotRequiredStages:new Set(),capacityPhase:null,capacityReceipts:[],capacityObservations:[],stopPhase:'implementation',
   phaseBudget,ownerApprovedSuccessor,snapshot:()=>{},saveDiagnostics:()=>{},nativeChildInterruptionRetryable,gatewayFailure:null,account:{id:'account'},proof:{},
   project:{id:'project',approved_hash:'scope'},grantToken:'token',executionEpoch:1,tokenDigest:()=>'',trustedCheckpointSha:start,console:{log:()=>{}},denied:message=>{throw Error('NATIVE_HOST_DENIED: '+message);},
@@ -52,7 +51,7 @@ test('a run decided from the attested first-run baseline starts fresh although a
  assert.deepEqual(await decide({blocked:false}),{...run});
  // The database is asked before anything is restored and before the grant is issued.
  const asked=host.indexOf("db.rpc('developer_first_run_baseline'");
- assert.ok(asked>0&&asked<host.indexOf(' let linkedEvidence=null;')&&host.indexOf(' let linkedEvidence=null;')<host.indexOf('const {data:grantResult,error:issueError}='));
+ assert.ok(asked>0&&asked<host.indexOf(' const historicalReader=')&&host.indexOf(' const historicalReader=')<host.indexOf('const {data:grantResult,error:issueError}='));
  assert.equal(host.split("'developer_first_run_baseline'").length,2);
 });
 
@@ -90,7 +89,7 @@ test('a database from before the first-run baseline leaves the run exactly the r
  }
 });
 
-test('only an ordinary approval decided from the first-run baseline asks for the attestation; every other approval is decided as before',async()=>{
+test('only an approval decided from the first-run baseline asks for the attestation; every other approval is decided as before',async()=>{
  assert.equal((await decide()).calls.length,1);
  const checkpoint={taskId,scopeHash:'scope',checkpointSha:start,runId:'123',approvalId:'earlier-approval',grantId:'grant'};
  // A plan decided from the checkpoint of a granted run: recovery of that run, single attempt, nothing asked.
@@ -99,8 +98,6 @@ test('only an ordinary approval decided from the first-run baseline asks for the
  // An approval without a checkpoint, with and without an earlier blocked attempt.
  assert.deepEqual(await decide({checkpoint:null}),{successor:false,fresh:false,recovers:true,calls:[]});
  assert.deepEqual(await decide({checkpoint:null,blocked:false}),{successor:false,fresh:false,recovers:false,calls:[]});
- // Another kind of authority carrying the same field is not an ordinary first run.
- assert.deepEqual(await decide({ordinary:false,previous:'earlier-approval'}),{successor:false,fresh:false,recovers:true,calls:[]});
 });
 
 test('an interrupted phase of a first run is not started again inside the run: a round never exceeds what the plan allows it',async()=>{
@@ -119,9 +116,9 @@ test('an interrupted phase of a first run is not started again inside the run: a
 test('a run that another event started never takes the grant of the dispatch it read',()=>{
  // The host's own statement, between reading the task and everything it decides about it.
  const read="const task=await readOne('agent_tasks','id',proof.taskId);\n";
- const check=between(read,'if(proof.startupRecoveryId){').slice(read.length);
- const start=(event,external,ordinary=true)=>{
-  const context={ordinary,proof:{approvalId:'approval'},task:{external},process:{env:event===null?{}:{GITHUB_EVENT_NAME:event}},denied:message=>{throw Error(message);}};
+ const check=between(read,'await readOrdinaryNativeAuthority(').slice(read.length);
+ const start=(event,external)=>{
+  const context={proof:{approvalId:'approval'},task:{external},process:{env:event===null?{}:{GITHUB_EVENT_NAME:event}},denied:message=>{throw Error(message);}};
   try{vm.runInNewContext(check,context);return 'goes on';}catch(error){return error.message;}
  };
  const denied='this run was not started by the dispatch it read';
@@ -131,9 +128,8 @@ test('a run that another event started never takes the grant of the dispatch it 
  assert.equal(start('workflow_dispatch',again),'goes on');
  // The first dispatch of a task opens its issue, and that event starts its run.
  assert.equal(start('issues',{developerApprovalId:'approval'}),'goes on');
- // The recorded event belongs to another approval, or to another kind of authority: nothing is known about this run.
+ // The recorded event belongs to another approval: nothing is known about this run.
  assert.equal(start('issues',{...again,developerApprovalId:'earlier'}),'goes on');
- assert.equal(start('issues',again,false),'goes on');
  assert.equal(start('issues',null),'goes on');
  // It is decided before anything is issued.
  assert.ok(host.indexOf(check.trim())<host.indexOf('const {data:grantResult,error:issueError}='));

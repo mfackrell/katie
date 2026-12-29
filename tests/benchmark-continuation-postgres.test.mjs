@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
 import pg from 'pg';
 import {randomUUID} from 'node:crypto';
-import config from '../config/benchmark-715-production-qualification.json' with {type:'json'};
+import config from '../tests/fixtures/benchmark-715-production.json' with {type:'json'};
 test('Full continuation preserves failed trial and authorizes only bounded owner-approved new work',
  {timeout:180000},async()=>{
  const bin=process.env.KATIE_TEST_PG_BIN||'/usr/lib/postgresql/16/bin';

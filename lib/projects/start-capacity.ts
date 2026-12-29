@@ -38,17 +38,15 @@ const filler=(name:string,length:number)=>{let text='';for(let i=0;text.length<l
 const APPROVED_SCOPE='0'.repeat(64),VERIFIED_HEAD='0'.repeat(40);
 // The first line of an assignment, up to this length, opens its request.
 const INSTRUCTION_HEADING=180;
-const PROVIDER_TRIAL='\nTrial boundary: one coding milestone at /milestone-3-tic-tac-toe. Write only under app/milestone-3-tic-tac-toe/, lib/milestone-3-tic-tac-toe/, or tests/milestone-3-tic-tac-toe/. Browser checks stay on the trial route.';
 
 /** The plan command of a Project Director. Every later start repeats it. */
 export type ProjectStrategy={purpose:unknown;direction:unknown;outcomes:unknown;milestones:unknown;organizations:unknown};
 
 /** The text every start of a project repeats: the original outcome and, in an organization project, its strategy and accepted components. */
-export async function projectSource(p:Project,providerControlled=false,strategy?:ProjectStrategy):Promise<string>{
+export async function projectSource(p:Project,strategy?:ProjectStrategy):Promise<string>{
  // Loaded on use: the organization module measures its own commands with this module.
  return `ORIGINAL USER OUTCOME (must remain authoritative):\n${p.objective}\n${p.clarifications}`
-  +(p.organization_version===1?`\nDIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE (data, within original scope):\n${JSON.stringify(await (await import('./organization')).organizationProjectEvidence(p.id,strategy))}`:'')
-  +(providerControlled?PROVIDER_TRIAL:'');
+  +(p.organization_version===1?`\nDIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE (data, within original scope):\n${JSON.stringify(await (await import('./organization')).organizationProjectEvidence(p.id,strategy))}`:'');
 }
 const planning=(p:Project)=>p.profile==='game'?'\nGAME SPECIALIST CONTRACT: Identify explicit edition and original versus reproduction. Preserve rule provenance, approved interpretations, unresolved mechanics, turn/phase transitions, legal/illegal actions, terminal states, player modes, persistence, and reset. Do not invent missing rules. Original user-defined games may use the original brief as their primary rules source. Architecture must separate a pure deterministic transition(state,action) engine from UI/persistence/bot/network behavior.':'';
 /** The research and specification starts. A follow-up project keeps its accepted predecessor in the evidence. */
@@ -94,10 +92,9 @@ export function assessmentObjective(p:Project,source:string):string{
 }
 
 // The project marker of a coding request. One field order for every dispatch.
-export function projectMarkerContext(binding:Record<string,unknown>,models:{codingModel:string;reviewModel:string},extra:{benchmarkContractHash?:string;providerExecution?:true}={}):Record<string,unknown>{
+export function projectMarkerContext(binding:Record<string,unknown>,models:{codingModel:string;reviewModel:string}):Record<string,unknown>{
  const {version,projectId,baseSha,baselineSha,allowedPaths,cumulativePaths,contractHash,contract,game,gameFinal}=binding;
  return {version,projectId,baseSha,baselineSha,allowedPaths,...(cumulativePaths?{cumulativePaths}:{}),contractHash,contract,
-  ...(extra.benchmarkContractHash?{benchmarkContractHash:extra.benchmarkContractHash}:{}),...(extra.providerExecution?{providerExecution:true}:{}),
   codingModel:models.codingModel,reviewModel:models.reviewModel,...(game?{game,gameFinal}:{})};
 }
 /** The binding the database makes for the development start of the current milestone, as the coding run reads it back. */
@@ -110,11 +107,11 @@ export function developmentBinding(p:Project,packagePaths:string[]|null):Record<
 }
 // The dispatch of an ordinary coding run compresses a marker that needs it: the scripts that read it are released with this
 // server, and its coder gets the request decoded. Every other marker holds its JSON as it is. A project without a management
-// organization can be coded with an older copy of the scripts, and in an owner's provider trial the coder reads the request itself.
-function markerBytes(p:Project,packagePaths:string[]|null,objective:string):number{
- // A dispatch chooses the model names, and one of its kinds names a benchmark contract. The widest marker a dispatch can build is counted.
- const context=projectMarkerContext(developmentBinding(p,packagePaths),{codingModel:filler('coding model',40),reviewModel:filler('review model',40)},{benchmarkContractHash:filler('benchmark contract',64)});
- return p.organization_version===1&&!objective.includes(PROVIDER_TRIAL)?projectMarkerBytes(context):Buffer.byteLength(JSON.stringify(context));
+// organization can be coded with an older copy of the scripts.
+function markerBytes(p:Project,packagePaths:string[]|null):number{
+ // A dispatch chooses the model names, so the widest names are counted.
+ const context=projectMarkerContext(developmentBinding(p,packagePaths),{codingModel:filler('coding model',40),reviewModel:filler('review model',40)});
+ return p.organization_version===1?projectMarkerBytes(context):Buffer.byteLength(JSON.stringify(context));
 }
 
 // ---------------------------------------------------------------------------
@@ -149,14 +146,13 @@ export async function measureStart(db:StartDb,p:Project,kind:StartKind,objective
  const checks:StartCheck[]=[{name:`${kind}.objective`,chars:row.objective.chars,limit:row.objective.limit},{name:`${kind}.evidence`,chars:row.evidence.chars,limit:row.evidence.limit}];
  if(kind!=='development')return capacity(checks);
  if(row.input.chars!==null)checks.push({name:'development.input',chars:row.input.chars,limit:row.input.limit});
- checks.push({name:'development.marker',chars:markerBytes(p,row.packagePaths,objective),limit:PROJECT_MARKER_MAX_BYTES});
+ checks.push({name:'development.marker',chars:markerBytes(p,row.packagePaths),limit:PROJECT_MARKER_MAX_BYTES});
  return capacity(ofMilestone(p,checks));
 }
 
-// The source text as the project worker composes it. The boundary of an owner's provider trial is part of it.
-async function sourceOf(db:StartDb,p:Project,strategy?:ProjectStrategy):Promise<string>{
- const trial=p.organization_version===1&&await answer(db,'project_provider_mode',{p_project:p.id})===true;
- try{return await projectSource(p,trial,strategy);}catch(error){throw new StartCapacityUnavailable(error);}
+// The source text as the project worker composes it.
+async function sourceOf(p:Project,strategy?:ProjectStrategy):Promise<string>{
+ try{return await projectSource(p,strategy);}catch(error){throw new StartCapacityUnavailable(error);}
 }
 
 export type PlanMeasure={
@@ -172,7 +168,7 @@ export async function planCapacity(db:StartDb,p:Project,spec:ProjectPlan,given:P
  // The project as it will be once approved, so the numbers are the same before and after the approval.
  const approved:Project={...p,spec,approval_hash:APPROVED_SCOPE,approved_hash:APPROVED_SCOPE,baseline_sha:VERIFIED_HEAD,verified_sha:VERIFIED_HEAD};
  const packaged=p.organization_version===1,growth=packaged?given.projectText??START_RESERVE.projectText:0;
- const source=given.source??await sourceOf(db,p);
+ const source=given.source??await sourceOf(p);
  // A reserve cannot be added to a compressed size, so the one for package paths stands in the marker; two quotes and a comma are part of it.
  const markerPaths=packaged?[...spec.allowedPaths,filler('package paths',START_RESERVE.packagePaths-3)]:null;
  const starts=await Promise.all(spec.milestones.map((_stage,index)=>index).slice(given.from??0).map(async index=>{
@@ -183,7 +179,7 @@ export async function planCapacity(db:StartDb,p:Project,spec:ProjectPlan,given:P
    {name:'development.objective',chars:objective,limit:row.objective.limit},
    {name:'development.evidence',chars:row.evidence.chars,limit:row.evidence.limit},
    {name:'development.input',chars:row.input.fixedChars+INSTRUCTION_HEADING+objective+START_RESERVE.instruction,limit:row.input.limit},
-   {name:'development.marker',chars:markerBytes(at,markerPaths,start.objective),limit:PROJECT_MARKER_MAX_BYTES},
+   {name:'development.marker',chars:markerBytes(at,markerPaths),limit:PROJECT_MARKER_MAX_BYTES},
   ]);
  }));
  // One check per name: the milestone that comes closest to its limit, or exceeds it most.
@@ -222,15 +218,15 @@ function packageFilesReason(p:Project,files:string[]|null):string|null{
 /** The coding start a proposed package would make, the same start without the package, and why no run could start with its files. */
 export async function packageStartCapacity(db:StartDb,p:Project,command:Record<string,unknown>,strategy?:ProjectStrategy):Promise<{proposed:StartCapacity;without:StartCapacity;files:string|null}>{
  const at={...p,milestone_index:Number(command.milestoneIndex)};
- const start=developmentStart(at,await sourceOf(db,p,strategy),'x'.repeat(START_RESERVE.findings));
+ const start=developmentStart(at,await sourceOf(p,strategy),'x'.repeat(START_RESERVE.findings));
  const row=await measured(db,p,'development',start.objective,start.evidence,{command});
  if(row.input.chars===null)throw new StartCapacityUnavailable('the coding instruction of the package was not measured');
  const evidence:StartCheck={name:'development.evidence',chars:row.evidence.chars,limit:row.evidence.limit},composed=row.objective.composedChars;
  return {
   proposed:capacity(ofMilestone(at,[{name:'development.objective',chars:row.objective.chars,limit:row.objective.limit},evidence,
-   {name:'development.input',chars:row.input.chars,limit:row.input.limit},{name:'development.marker',chars:markerBytes(at,row.packagePaths,start.objective),limit:PROJECT_MARKER_MAX_BYTES}])),
+   {name:'development.input',chars:row.input.chars,limit:row.input.limit},{name:'development.marker',chars:markerBytes(at,row.packagePaths),limit:PROJECT_MARKER_MAX_BYTES}])),
   without:capacity(ofMilestone(at,[{name:'development.objective',chars:composed,limit:row.objective.limit},evidence,
-   {name:'development.input',chars:row.input.fixedChars+INSTRUCTION_HEADING+composed,limit:row.input.limit},{name:'development.marker',chars:markerBytes(at,null,start.objective),limit:PROJECT_MARKER_MAX_BYTES}])),
+   {name:'development.input',chars:row.input.fixedChars+INSTRUCTION_HEADING+composed,limit:row.input.limit},{name:'development.marker',chars:markerBytes(at,null),limit:PROJECT_MARKER_MAX_BYTES}])),
   files:packageFilesReason(at,row.packagePaths),
  };
 }
@@ -239,7 +235,7 @@ export async function packageStartCapacity(db:StartDb,p:Project,command:Record<s
 const smallest=(()=>{const contract={path:'/',scenarios:[]};return {name:'',summary:'',requirements:[],allowedPaths:[],milestones:[{title:'',instruction:'',contract}],finalContract:contract} as unknown as ProjectPlan;})();
 /** The later starts that repeat a proposed strategy: of the approved plan, otherwise of the specification and of the smallest plan. */
 async function strategyCapacity(db:StartDb,p:Project,strategy:ProjectStrategy):Promise<StartCapacity>{
- const source=await sourceOf(db,p,strategy);
+ const source=await sourceOf(p,strategy);
  if(p.spec&&p.approved_hash&&p.approved_hash===p.approval_hash)
   return planCapacity(db,p,p.spec,{source,projectText:0,from:Math.min(p.milestone_index,p.spec.milestones.length-1)});
  // A saved plan was reviewed with the room for growth that this command may use. One that is still to be written keeps it.

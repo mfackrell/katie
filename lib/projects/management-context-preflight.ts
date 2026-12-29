@@ -8,9 +8,8 @@ import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from
 import {specificationFollowupStage} from '@/lib/missions/specification-followup-request';
 import {completedSpecificationHandoff} from '@/lib/missions/completed-specification-handoff';
 import {initialDevelopmentScopeCommand} from './initial-development-scope';
-import {commissioningSmartCapacity,type CommissioningSmartCapacity} from './smart-diagnostics';
 import {
-  completeManagementRows,eligibleCommissioningAgents,requireCommissioningAgentPair,codingCapacityManagerStage,committedCommissioningPackageRoles,type CommissioningPackageRoles,
+  completeManagementRows,
 } from './organization';
 import {
   buildManagementDecisionContext,managementScope,selectManagementEvidenceIds,pendingWorkerMissionIds,
@@ -27,14 +26,12 @@ async function rowsByIds<T>(ids:string[],factory:(batch:string[])=>unknown,order
 export type ManagementContextPreflight={
   principalId:string;chars:number;sha256:string|null;inputLimit:number;
   capacityBound?:{kind:'paused-research-clock';checkpointMissionId:string;rawChars:number;deadlineJsonChars:number;maxDeadlineJsonChars:number};
-  selectedAssignments:number;unresolvedExceptions:number;organizationNodes:number;packageRoles?:CommissioningPackageRoles;packageCapacity?:CommissioningSmartCapacity;
+  selectedAssignments:number;unresolvedExceptions:number;organizationNodes:number;
 };
 
 // The exact production assembler, fed from its ordinary durable data sources.
 // This never calls a model, reserves tokens or mutates database state.
-export function preflightManagementContext(projectId:string,principalId:string,commissioningAppointment?:boolean,commissioningPackage?:boolean,configuredInputLimit?:number):Promise<ManagementContextPreflight&{sha256:string}>;
-export function preflightManagementContext(projectId:string,principalId:string,commissioningAppointment:boolean,commissioningPackage:boolean,configuredInputLimit:number|undefined,preparingRetryAssignmentId:string):Promise<ManagementContextPreflight>;
-export async function preflightManagementContext(projectId:string,principalId:string,commissioningAppointment=false,commissioningPackage=false,configuredInputLimit?:number,preparingRetryAssignmentId?:string):Promise<ManagementContextPreflight>{
+export async function preflightManagementContext(projectId:string,principalId:string,configuredInputLimit?:number,preparingRetryAssignmentId?:string):Promise<ManagementContextPreflight>{
   const db=getSupabaseAdminClient();
   const [topology,projectRecord]=await Promise.all([
     completeManagementRows<ManagementNode>(()=>db.from('project_organization_nodes')
@@ -161,19 +158,8 @@ export async function preflightManagementContext(projectId:string,principalId:st
     if(pendingMissions.some(m=>m.id===id&&m.status==='blocked')&&await rpc<boolean>('project_org_mission_reopenable',{p_mission:id})===true)
       reopenableMissionIds.push(id);
   const exceptions=[...owned,...origin].filter((e,i,a)=>a.findIndex(v=>v.id===e.id)===i);
-  const eligible=commissioningAppointment?eligibleCommissioningAgents(topology,team):null;
-  if(eligible)requireCommissioningAgentPair(eligible);
-  let packageRoles:CommissioningPackageRoles|undefined,packageCapacity:CommissioningSmartCapacity|undefined;
-  if(commissioningPackage){
-    if(packages.length)throw Error('Current milestone package already exists');
-    const principal=focused.find(n=>n.id===principalId);
-    if(!principal)throw Error('Persisted Delivery Manager unavailable');
-    const stage=codingCapacityManagerStage(principal,focused,grants,project.approved_hash);
-    packageRoles=committedCommissioningPackageRoles(principal,focused,team,decisions,statuses,grants,project.approved_hash,stage,project.milestone_index);
-    packageCapacity=commissioningSmartCapacity(principal,project,focused,team,contracts,packageRoles,true);
-  }
   const context={
-    principalId,topology,scopedNodes:focused,project,executionTeam:eligible??team,
+    principalId,topology,scopedNodes:focused,project,executionTeam:team,
     exceptions,bindings,statuses,evidence,evidenceMissions,plans,dependencies,scopeGrants:grants,
     workerContracts:contracts,workPackages:packages,workPackageAttempts:attempts,work,decisions,pendingMissions,currentMissionIds,
     reopenableMissionIds,
@@ -195,7 +181,7 @@ export async function preflightManagementContext(projectId:string,principalId:st
     sha256:capacityBound?null:createHash('sha256').update(serialized).digest('hex'),
     inputLimit,selectedAssignments:chosen.length,
     unresolvedExceptions:exceptions.filter(e=>e.status==='open').length,
-    organizationNodes:topology.length,packageRoles,packageCapacity,
+    organizationNodes:topology.length,
   };
 }
 
@@ -250,7 +236,7 @@ export async function preflightManagementResume(p: Project): Promise<string | nu
     const establishedDevelopmentScope=await initialDevelopmentScopeCommand(p as unknown as ManagementRow,mission.id,binding.node_id);
     if (!establishedDevelopmentScope&&!completedHandoff&&!await preflightInitialSpecificationReview(p, mission.project_evidence, job.payload, binding.node_id)
         && !await preflightSpecificationFollowup(p, mission.project_evidence, job.payload, binding.node_id)) {
-        const current = await preflightManagementContext(p.id, binding.node_id, false, false, undefined, job.id);
+        const current = await preflightManagementContext(p.id, binding.node_id, undefined, job.id);
         if (current.principalId !== binding.node_id || current.chars > current.inputLimit)
             throw Error('Current management context cannot fit without losing required evidence');
     }

@@ -136,21 +136,3 @@ test('in a covered project, a failed look at an accepted coding run is no failed
  for(const change of [{status:'dispatching'},{unread:true},{covered:false},{covered:Error('Database unavailable')},{role:'research'}])assert.deepEqual(await look(change),{outcome:'blocked',status:'failed',mission:'blocked',detail:'Unable to read the workflow run',again:'failed'},JSON.stringify(change));
 });
 
-test('provider-controlled dispatch never reads the legacy benchmark accounting tables',()=>withToken(async()=>{
- const env={
-  KATIE_NATIVE_BENCHMARK_DISPATCH:'enabled',VERCEL_ENV:'production',VERCEL_GIT_COMMIT_SHA:'d'.repeat(40),
-  KATIE_NATIVE_HANDOFF_HMAC_KEY:'test-only-signing-key'.repeat(2),SUPABASE_SERVICE_ROLE_KEY:'test-only-service-key',
- };
- const old=Object.fromEntries(Object.keys(env).map(name=>[name,process.env[name]]));
- try{
-  Object.assign(process.env,env);
-  const f=fixture(true);
-  const result=await f.development.dispatchDevelopment(f.task,f.c,f.lease);
-  assert.equal(result.status,'submitted');
-  assert.equal(result.external.providerExecutionRelease,env.VERCEL_GIT_COMMIT_SHA);
-  assert.equal(f.writes,1);
-  assert.deepEqual(f.events,['claim_project_dispatch','save_project_development_dispatch']);
- }finally{
-  for(const [name,value] of Object.entries(old))if(value===undefined)delete process.env[name];else process.env[name]=value;
- }
-}));

@@ -4,8 +4,8 @@ import {randomUUID} from 'node:crypto';
 // Native commands, owner consent, SMART admission and native delegation run in
 // real PostgreSQL. No provider calls or application generation occur here.
 export async function assertDirectProjectCommissioning(db,rival,options={}){
- const authorityCeiling=options.retainedHistory||process.env.KATIE_TEST_NATIVE_PACKAGE_RESOURCES==='1'?300000000:2000000;
- const authorityPerCall=options.retainedHistory||process.env.KATIE_TEST_NATIVE_PACKAGE_RESOURCES==='1'?50000000:500000;
+ const authorityCeiling=options.retainedHistory?300000000:2000000;
+ const authorityPerCall=options.retainedHistory?50000000:500000;
  const beginProbe=()=>db.query(options.transactional?'savepoint direct_admission_probe':'begin');
  const endProbe=async()=>{await db.query(options.transactional?'rollback to savepoint direct_admission_probe':'rollback');if(options.transactional)await db.query('release savepoint direct_admission_probe');};
  const rejects=async(action,pattern)=>{

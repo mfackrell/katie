@@ -9,8 +9,8 @@ export async function initialDevelopmentScopeCommand(project:ManagementRow,manag
   ||project.approved_hash!==project.approval_hash)return null;
  const spec=project.spec as ManagementRow|null;
  if(!spec||!Array.isArray(spec.allowedPaths)||!spec.allowedPaths.length||!spec.allowedPaths.every(p=>typeof p==='string')
-  ||!Array.isArray(spec.milestones)||spec.milestones.length!==1||project.milestone_index!==0
-  ||canonical((spec.milestones[0] as ManagementRow).contract)!==canonical(spec.finalContract))return null;
+  ||!Array.isArray(spec.milestones)||!spec.milestones.length||project.milestone_index!==0
+  ||canonical((spec.milestones.at(-1) as ManagementRow).contract)!==canonical(spec.finalContract))return null;
  const proof=await rpc<{projectId:string;managerMissionId:string;principalId:string;workerId:string;scopeHash:string;paths:string[]}|null>(
   'project_org_initial_development_scope',{p_project:project.id,p_manager:managerMissionId});
  if(!proof)return null;

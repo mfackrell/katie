@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {integratedOwnerBrowser} from './helpers/lifecycle-owner-integrated-browser.mjs';
 import {partialMoneyFixture} from './fixtures/lifecycle-partial-money.mjs';
 import {lifecycleProposalFromSnapshot} from '../scripts/benchmark/lifecycle-owner-proposal.mjs';
-import config from '../config/benchmark-715-production-qualification.json' with {type:'json'};
+import config from '../tests/fixtures/benchmark-715-production.json' with {type:'json'};
 test('qualification Chromium supplies real same-origin POST headers without disabling web security',{timeout:60000},async()=>{
  const f=partialMoneyFixture();f.now=Date.now();f.snapshot.position.expiresAt=f.now+3600000;f.snapshot.pricing.verifiedAt=f.now-1000;
  const proposal=lifecycleProposalFromSnapshot(f).proposal;let state='pending',posts=0;

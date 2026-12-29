@@ -6,6 +6,7 @@ on:
       - 'scripts/project-visual-check.mjs'
       - 'scripts/project-browser-engine.mjs'
       - 'scripts/project-perception.mjs'
+      - 'tests/native-preflight.test.mjs'
       - 'tests/native-visual-review.test.mjs'
       - 'tests/native-visual-admission.test.mjs'
       - 'scripts/project-postgres-fixture.mjs'
@@ -16,16 +17,12 @@ on:
       - 'tests/project-verifier-environment.test.mjs'
       - 'scripts/benchmark/**'
       - 'supabase/migrations/*benchmark*'
-      - 'supabase/migrations/20261103173000_task4a_native_origin_guard.sql'
-      - 'supabase/migrations/20261103225000_task4a_successor_continuation.sql'
       - 'tests/helpers/assert-ordinary-authority.mjs'
-      # The resource lifecycle qualifications drive the approval page, its standing authorization check and the
-      # dispatcher: a change to any of them runs these qualifications before it merges.
+      # The lifecycle qualifications drive the ordinary developer authority: a change to it runs them before it merges.
       - 'app/api/projects/lifecycle-approval/**'
       - 'lib/projects/standing-authorization.ts'
       - 'lib/agents/development.ts'
-      - 'tests/helpers/qualify-resource-lifecycle.mjs'
-      - 'tests/helpers/qualify-rejected-retained-history.mjs'
+      - 'tests/helpers/qualify-*.mjs'
       - '.github/workflows/benchmark-gateway-qualification.yml'
   workflow_dispatch:
   workflow_call:
@@ -52,53 +49,8 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: node scripts/benchmark/native-sdk-input-count-probe.mjs
-  provider-input-count:
-    if: github.head_ref == 'fix/native-authoritative-count' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Qualify fixed gpt-5.3-codex input counts only (no inference)
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: node scripts/benchmark/native-input-count-probe.mjs
-  existing-response-forensics:
-    if: github.head_ref == 'fix/native-sdk-replay-metadata' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Read only two existing responses and emit content-free structure
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: node scripts/benchmark/native-response-shape-forensics.mjs
-  implementation-forensics:
-    if: github.head_ref == 'investigate/native-empty-implementation' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - name: Retrieve only existing failed-run responses; no inference
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: node scripts/benchmark/native-implementation-forensics.mjs
   native-gateway:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -126,22 +78,12 @@ jobs:
           if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
       - name: Install Unix-socket proxy for separated gateway host
         run: command -v socat >/dev/null || (sudo apt-get update && sudo apt-get install -y socat)
+      - name: Production dependency preflight with the pinned SDK
+        env:
+          KATIE_QUALIFY_NATIVE_PREFLIGHT: '1'
+        run: node --test tests/native-preflight.test.mjs
       - name: Actual Full child imports pinned ESM SDK before any authority
         run: node scripts/benchmark/native-child-preflight-probe.mjs
-      - name: Reproduce prior gateway denial on actual SDK empty logprobs replay at frozen baseline
-        env:
-          KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS: enabled
-          KATIE_NATIVE_PROBE_BASELINE: 0015bcdb8ac9ad94b7c74d1a4cd76737903b1319
-          KATIE_NATIVE_PROBE_EXPECT_LOGPROBS_DENIAL: '1'
-        run: |
-          git fetch origin f6c98c5469dc6744279cce9148c345f9e9f4e820 0015bcdb8ac9ad94b7c74d1a4cd76737903b1319
-          restore() { for file in native-request-admission native-http-bridge authenticated-native-gateway; do cp "$RUNNER_TEMP/corrected-$file.mjs" "scripts/benchmark/$file.mjs"; done; }
-          trap restore EXIT
-          for file in native-request-admission native-http-bridge authenticated-native-gateway; do
-            cp "scripts/benchmark/$file.mjs" "$RUNNER_TEMP/corrected-$file.mjs"
-            git show "f6c98c5469dc6744279cce9148c345f9e9f4e820:scripts/benchmark/$file.mjs" > "scripts/benchmark/$file.mjs"
-          done
-          node scripts/benchmark/native-development-child-contained-probe.mjs
       - name: Actual Full child and production model exercise all paid admission checks without billing
         env:
           KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS: enabled
@@ -174,13 +116,6 @@ jobs:
         run: node scripts/benchmark/native-development-child-contained-probe.mjs
       - name: Adversarial shared trust boundary (Git, hooks, dependencies, symlinks)
         run: node --test tests/benchmark-native-trust-boundary.test.mjs
-      - name: Qualify Native Thin owner grant and canonical HTTP receipt boundaries
-        run: node --test tests/benchmark-arm-launch-authority.test.mjs tests/benchmark-nonfull-trusted-grant.test.mjs
-      - name: Qualify Native Thin shared trusted host and actual SDK grant-to-receipt flow
-        env:
-          KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS: enabled
-          KATIE_REQUIRE_NATIVE_BWRAP: '1'
-        run: node --test tests/benchmark-nonfull-trusted-host.test.mjs
       - name: Qualify separated gateway host and isolated SDK over Unix socket
         run: node scripts/benchmark/external-native-gateway-host-probe.mjs
       - name: Validate signed Developer dispatch scripts and source contracts
@@ -188,8 +123,8 @@ jobs:
           node --check scripts/benchmark/native-development-host.mjs
           node --check scripts/benchmark/native-development-child.mjs
           node --check scripts/benchmark/native-dispatch-cli.mjs
-          node --check scripts/benchmark/native-dispatch-contract.mjs
-          node --test tests/benchmark-native-dispatch-contract.test.mjs tests/benchmark-native-developer-dispatch-workflow.test.mjs
+          node --check scripts/benchmark/developer-dispatch-contract.mjs
+          node --test tests/developer-dispatch-contract.test.mjs tests/benchmark-native-developer-dispatch-workflow.test.mjs
       - name: Qualify real SDK four-phase metered lifecycle with synthetic responses
         env:
           KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS: enabled
@@ -198,52 +133,6 @@ jobs:
         run: node scripts/benchmark/native-four-phase-contained-host-probe.mjs
       - name: Qualify actual SDK plus HTTP gateway inside containment
         run: bash scripts/benchmark/real-codex-gateway-bwrap-probe.sh
-
-
-
-
-
-      - name: Actual pinned SDK realistic cumulative completion envelope (no inference)
-        env:
-          KATIE_NATIVE_PROBE_COMPLETION_BUDGET: '1'
-          KATIE_NATIVE_PROBE_CAPACITY_RENEWAL: ${{ github.head_ref == 'fix/take-eleven-capacity-renewal' && '1' || '0' }}
-          KATIE_NATIVE_PROBE_BASELINE: 0015bcdb8ac9ad94b7c74d1a4cd76737903b1319
-        run: node scripts/benchmark/native-development-child-contained-probe.mjs
-
-      - name: Upload credential-free complete frozen request qualification fixtures
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-sdk-completion-count-requests
-          path: ${{ runner.temp }}/native-sdk-completion-count-requests.json
-          if-no-files-found: error
-          retention-days: 1
-  completion-input-count:
-    needs: native-gateway
-    if: contains(fromJSON('["fix/full-completion-execution-controls","fix/take-eleven-capacity-renewal"]'), github.head_ref) && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 4
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: actions/download-artifact@v4
-        with:
-          name: native-sdk-completion-count-requests
-          path: ${{ runner.temp }}
-      - name: Count frozen actual SDK request contexts only; never generate
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          KATIE_NATIVE_PROBE_CAPACITY_RENEWAL: ${{ github.head_ref == 'fix/take-eleven-capacity-renewal' && '1' || '0' }}
-        run: node scripts/benchmark/completion-input-count-probe.mjs
-
-      - name: Count actual closure and assessment router, compose and review bodies (no inference)
-        if: github.head_ref == 'fix/take-eleven-capacity-renewal'
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: node scripts/benchmark/closure-input-count-probe.mjs
 
   ordinary-developer-authority:
     runs-on: ubuntu-24.04
@@ -282,7 +171,6 @@ jobs:
             ${{ runner.temp }}/resource-dimensions.json
           if-no-files-found: error
 
-
   ordinary-native-continuation:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -308,7 +196,6 @@ jobs:
         run: git fetch origin 0015bcdb8ac9ad94b7c74d1a4cd76737903b1319
       - name: Ordinary first-shortage actual host continuation without inference
         env:
-          KATIE_TEST_NATIVE_RECOVERY_LIFECYCLE: '0'
           KATIE_TEST_COMPLETION_CONTROLS: '1'
           KATIE_TEST_AMENDMENT_SUCCESSOR: '1'
           KATIE_TEST_CAPACITY_RENEWAL: '1'
@@ -323,112 +210,6 @@ jobs:
           name: ordinary-lifecycle-qualification
           path: ${{ runner.temp }}/ordinary-lifecycle-qualification/
           if-no-files-found: warn
-
-  native-recovery-lifecycle:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    env:
-      OPENAI_API_KEY: ''
-      CODEX_ACCESS_TOKEN: ''
-      KATIE_TEST_NATIVE_RECOVERY_LIFECYCLE: '1'
-      KATIE_REQUIRE_NATIVE_BWRAP: '1'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npm ci --ignore-scripts
-      - run: npm install --no-save --ignore-scripts @openai/codex-sdk@0.164.0
-      - name: Install disposable qualification dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap socat postgresql-16
-          if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
-      - name: Fetch immutable assignment baseline
-        run: git fetch origin 0015bcdb8ac9ad94b7c74d1a4cd76737903b1319
-      - name: Verify the immutable benchmark's isolated synthetic route
-        run: node --test tests/helpers/qualify-native-benchmark-route.mjs
-      - name: Forecast approval and actual same-task host continuation without inference
-        env:
-          KATIE_TEST_NATIVE_RECOVERY_LIFECYCLE: '0'
-          KATIE_TEST_COMPLETION_CONTROLS: '1'
-          KATIE_TEST_AMENDMENT_SUCCESSOR: '1'
-          KATIE_TEST_CAPACITY_RENEWAL: '1'
-          KATIE_TEST_LIFECYCLE_AUTHORIZATION: '1'
-          KATIE_TEST_LIFECYCLE_HOST: '1'
-        run: node --test tests/benchmark-renewal-postgres.test.mjs
-      - name: Actual host interruption and fresh-runner continuation with real isolated accounting
-        run: node --test tests/benchmark-renewal-postgres.test.mjs
-      - name: Retain lifecycle qualification evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: lifecycle-qualification
-          path: ${{ runner.temp }}/lifecycle-qualification/
-          if-no-files-found: warn
-      - name: Retain bounded nonbillable recovery evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: native-recovery-qualification
-          path: ${{ runner.temp }}/native-recovery-qualification/
-          if-no-files-found: error
-          retention-days: 7
-
-  resource-lifecycle-qualification:
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        lifecycle: [shortage, adequate, rejected-retained]
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    env:
-      OPENAI_API_KEY: ''
-      CODEX_ACCESS_TOKEN: ''
-      KATIE_TEST_TASK2C: ${{ matrix.lifecycle != 'rejected-retained' && '1' || '0' }}
-      KATIE_TEST_REJECTED_RETAINED: ${{ matrix.lifecycle == 'rejected-retained' && '1' || '0' }}
-      KATIE_TEST_LIFECYCLE_AUTHORIZATION: ${{ matrix.lifecycle == 'rejected-retained' && '1' || '0' }}
-      KATIE_TEST_ORDINARY_AUTHORITY: ${{ matrix.lifecycle == 'rejected-retained' && '1' || '0' }}
-      KATIE_TEST_PROJECT_ORGANIZATION: ${{ matrix.lifecycle == 'rejected-retained' && '1' || '0' }}
-      KATIE_TEST_DIRECT_PROJECT_COMMISSIONING: ${{ matrix.lifecycle == 'rejected-retained' && '1' || '0' }}
-      KATIE_TEST_TASK2C_MODE: ${{ matrix.lifecycle }}
-      KATIE_TEST_EXPIRED_UNUSED_RENEWAL: '1'
-      KATIE_TEST_COMPLETION_CONTROLS: '1'
-      KATIE_TEST_AMENDMENT_SUCCESSOR: '1'
-      KATIE_TEST_CAPACITY_RENEWAL: '1'
-      KATIE_REQUIRE_NATIVE_BWRAP: '1'
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - run: npm ci --ignore-scripts
-      - run: npm install --no-save --ignore-scripts @openai/codex-sdk@0.164.0
-      - name: Install disposable qualification dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap socat postgresql-16
-          if test -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
-      - name: Fetch immutable assignment baseline
-        run: git fetch origin 0015bcdb8ac9ad94b7c74d1a4cd76737903b1319
-      - name: Integrated ordinary native synthetic lifecycle
-        shell: bash
-        run: |
-          set -o pipefail
-          node --test tests/benchmark-renewal-postgres.test.mjs | tee "$RUNNER_TEMP/resource-lifecycle.log"
-          if [ "$KATIE_TEST_REJECTED_RETAINED" = 1 ]; then grep -q REJECTED_RETAINED_INTEGRATED_NATIVE_PASS "$RUNNER_TEMP/resource-lifecycle.log"; fi
-      - name: Retain Task 2C reproducible evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: task2c-qualification-${{ matrix.lifecycle }}
-          path: ${{ runner.temp }}/task2c-qualification/
-          if-no-files-found: warn
-          retention-days: 90
 
   adaptive-recovery-qualification:
     runs-on: ubuntu-24.04

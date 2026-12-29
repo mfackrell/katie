@@ -144,8 +144,8 @@ test('no other request changes, and a question that is not answered changes none
  await as(3000,{capacity:limited});await as(3000,{capacity:Error('Mission state operation failed')});await as(3000,{capacity:null});
  await as(6000,{kind:'specification',role:'compose'},'source_selection');
  for(const model of ['gpt-4.1','gpt-5-chat-latest','gpt-6-chat'])await as(3000,{model});
- // Requests with tools, a provider-controlled trial, the full benchmark and the signed continuation of Task 4A, each although the project is covered.
- for(const options of [{kind:'research',tools:'research'},{kind:'research',tools:'calculate'},{trial:true},{benchmark:true},{continuation:true}]){
+ // Requests with tools, although the project is covered.
+ for(const options of [{kind:'research',tools:'research'},{kind:'research',tools:'calculate'}]){
   const other=step(options);await other.run().catch(error=>assert.match(error.message,/no cited live sources/));
   assert.deepEqual([other.seen.requests[0].reasoning,other.seen.requests[0].max_output_tokens],[undefined,3000],JSON.stringify(options));
  }

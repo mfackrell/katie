@@ -3,7 +3,6 @@ import type { Message } from '@/lib/types/chat';
 import { projectForChat, projectRpc, type Project } from '@/lib/projects/store';
 import { projectId, projectMessage } from '@/lib/projects/contract';
 import { preflightManagementResume } from '@/lib/projects/management-context-preflight';
-import { fullBenchmarkProjectDecision } from '../../scripts/benchmark/full-project-gate.mjs';
 import { standingDecidesProject, type StandingDb } from '@/lib/projects/standing-authorization';
 import type { DeveloperTurn } from '@/lib/router/model-intent';
 /** Explicit instruction to modify Katie's own connected source, never mere
@@ -283,23 +282,9 @@ export async function handleProjectChat(input: {
     if (objective.length > 8000)
         return 'Please narrow the project brief to 8,000 characters. I will not silently truncate its requirements.';
     const projectRepository=await repository(input.activeRepoId,text) ?? await onlyRepository();
-    const fullTrial=process.env.KATIE_FULL_BENCHMARK_TRIAL_ID;
-    const fullCandidate=gameProjectIntent(objective)&&/take eleven|issue\s*#?715|#715/i.test(objective);
-    const fullDecision=fullBenchmarkProjectDecision({
-        candidate:fullCandidate,
-        databaseUrl:process.env.SUPABASE_URL??process.env.NEXT_PUBLIC_SUPABASE_URL,
-        environment:process.env.KATIE_FULL_BENCHMARK_ENVIRONMENT,
-        dispatchEnabled:process.env.KATIE_FULL_BENCHMARK_DISPATCH==='enabled',
-        nativeDispatchEnabled:process.env.KATIE_NATIVE_BENCHMARK_DISPATCH==='enabled',
-        trialId:fullTrial
-    });
-    if(fullDecision==='blocked')
-        return 'The Take Eleven benchmark is not enabled for this database yet. No benchmark project was created. The Full trial, spending account, and both dispatch gates must be valid first.';
-    const fullTakeEleven=fullDecision==='full';
-    const created = await projectRpc<Project | null>(fullTakeEleven?'benchmark_create_full_game_project':gameProjectIntent(objective)?'create_game_work_project':'create_work_project', {
+    const created = await projectRpc<Project | null>(gameProjectIntent(objective)?'create_game_work_project':'create_work_project', {
       p_id:projectId(requestId),p_request:requestId,p_actor:input.actorId,p_chat:input.chatId,
       p_objective:objective,p_repository:projectRepository,
-      ...(fullTakeEleven?{p_trial:fullTrial,p_baseline:'0015bcdb8ac9ad94b7c74d1a4cd76737903b1319',p_model:'gpt-5.3-codex'}:{})
     });
     if (!created?.id || !created.status)
         return 'I could not confirm that a durable project record was created, so I did not mark this as started. Please retry this request.';

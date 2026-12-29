@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {admitNativeRequest,nativeAdmissionDiagnostic,nativeSchemaShape} from '../scripts/benchmark/native-request-admission.mjs';
-import {retrieveNativeResponseShapes} from '../scripts/benchmark/native-response-shape-forensics.mjs';
 import {forwardAuthorizedModelRequest} from '../scripts/benchmark/authenticated-native-gateway.mjs';
 const model='gpt-5.3-codex';
 const message=part=>({model,input:[{type:'message',role:'assistant',phase:'commentary',content:[part]}]});
@@ -44,7 +43,7 @@ test('each structural denial gives fixed reason and content-free known-field cla
  assert.equal(shape.unknownFieldCount,1);assert.ok(!JSON.stringify(shape).includes(secret));assert.equal(shape.fields.output.items[0].fields.content.items[0].fields.logprobs.count,0);
 });
 test('new plaintext fields cannot bypass quantitative bounds and nontext failures are diagnosed before reserve',async()=>{
- let reserves=0,upstream=0;const base={db:{rpc:async name=>{if(name==='benchmark_gateway_execution_live')return {data:true};reserves++;return {data:'op'};}},grantToken:'synthetic-long-grant-token-value',trialId:'trial',executionEpoch:1,model,upperTokens:120000,providerNamespace:'openai',recordReceipt:async()=>{},upstream:async()=>{upstream++;}};
+ let reserves=0,upstream=0;const base={db:{rpc:async name=>{if(name==='developer_gateway_execution_live')return {data:true};reserves++;return {data:'op'};}},grantToken:'synthetic-long-grant-token-value',developerProjectId:'project',executionEpoch:1,model,upperTokens:120000,providerNamespace:'openai',recordReceipt:async()=>{},upstream:async()=>{upstream++;}};
  await assert.rejects(forwardAuthorizedModelRequest({...base,requestBody:{model,input:[{type:'function_call',name:'exec',call_id:'call',namespace:'x'.repeat(120000),arguments:'{}'}]}}),/EXCEEDS_GRANT/);
  for(const [input,reason] of [
   [[{type:'input_image',image_url:'private-image'}],'message-role'],
@@ -59,11 +58,3 @@ test('new plaintext fields cannot bypass quantitative bounds and nontext failure
  }
  assert.equal(reserves,0);assert.equal(upstream,0);
 });
-test('incident forensics makes only fixed existing-response GETs and emits no content or credentials',async()=>{
- const seen=[],secret='PRIVATE_PROVIDER_KEY_123456789';
- const results=await retrieveNativeResponseShapes({apiKey:secret,fetchImpl:async(url,options)=>{seen.push({url,options});return {ok:true,status:200,text:async()=>JSON.stringify({id:'private-id',status:'completed',output:[{type:'message',content:[{...part,text:secret}]}],['private-field-'+secret]:secret})};}});
- assert.equal(seen.length,2);for(const {url,options}of seen){assert.match(url,/^https:\/\/api.openai.com\/v1\/responses\/resp_[a-f0-9]+$/);assert.equal(options.method,'GET');assert.equal(options.redirect,'error');assert.equal(options.headers.Authorization,'Bearer '+secret);assert.ok(!('body'in options));}
- assert.ok(!JSON.stringify(results).includes(secret));assert.ok(!JSON.stringify(results).includes('private-id'));assert.equal(results[0].responseState,'completed');
- const absent=await retrieveNativeResponseShapes({apiKey:secret,fetchImpl:async()=>({ok:false,status:404})});assert.ok(absent.every(x=>x.outcome==='not-retained'));
-});
-

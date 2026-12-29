@@ -176,7 +176,7 @@ test('workers are told how to edit; reviewers are not; the host switches the fol
  const host=read('scripts/benchmark/native-development-host.mjs');
  // Only where a delivery plan caps the phase: never under the earlier forecast rules, never for a review. With it go the
  // approved paths, the only ones whose changes the host keeps.
- assert.match(host,/\.\.\.\(planGated&&!forecastRules&&!reviewing\?\['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1','--setenv','KATIE_NATIVE_WRITE_SCOPE',JSON\.stringify\(wipContext\.allowedPaths\)\]:\[\]\)/);
+ assert.match(host,/\.\.\.\(!reviewing\?\['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1','--setenv','KATIE_NATIVE_WRITE_SCOPE',JSON\.stringify\(wipContext\.allowedPaths\)\]:\[\]\)/);
  // The real SDK qualification writes one authorized file with the SDK's own patch command inside the real container.
  const probe=read('scripts/benchmark/native-development-child-contained-probe.mjs');
  assert.match(probe,/apply_patch <<'PATCH'/);

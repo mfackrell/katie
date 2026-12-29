@@ -31,7 +31,7 @@ const project=(status='running',extra={})=>({id,actor_id:actor,chat_id:chat,prof
  cycles:0,max_cycles:8,active_mission_id:null,organization_version:1,...extra});
 const source=readFileSync('app/api/chat/route.ts','utf8');
 const segment=(a,b)=>{const start=source.indexOf(a),end=source.indexOf(b,start);assert.ok(start>=0&&end>start,a);return source.slice(start,end);};
-const early=segment('    const developerConversation =','    if (benchmarkRelay &&');
+const early=segment('    const developerConversation =','    const repoInjectionEnabled =');
 const classifier=segment('    let softwareBuildIntent =','    const pdfReviewContinuation =');
 const dispatch=segment('    const executiveReply=null','    // A verified, file-only PDF upload');
 const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
@@ -55,7 +55,7 @@ function fixture({purpose='developer',saved=null,answer=NEW,history=[],repos=[{i
   // An active task in the ledger is what had the pasted text classified in the first place.
   const state=progress.applyUserToTaskProgress(progress.emptyTaskProgress(),{messageId:'earlier',text:'Write a CFO biography',projectTransition:{action:'new',sourceQuote:'Write a CFO biography'}});
   return plain(await vm.runInNewContext(compile(`(async()=>{${early}let contextClassification=null;${classifier}${dispatch}
-   return {projectReply,softwareBuildIntent,note:developerConversationNote({developerConversation,message,softwareBuildIntent,project:savedBenchmarkProject})};})()`),{
+   return {projectReply,softwareBuildIntent,note:developerConversationNote({developerConversation,message,softwareBuildIntent,project:savedDeveloperProject})};})()`),{
    ...controls,...context,...progress,actorId:actor,chatId:chat,message,requestId:'request-'+randomUUID(),requestTracked:true,
    isGuestSession:guest,currentAgentTask:()=>null,fileReferences:[],requestImages:[],newAttachments:[],
    getSupabaseAdminClient:()=>db,loadFullBenchmarkBinding:async()=>null,projectForChat:async()=>saved,

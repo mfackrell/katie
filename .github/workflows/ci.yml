@@ -130,21 +130,13 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-      - name: Verify same-task owner renewal in isolated PostgreSQL and Chromium
-        run: node --test tests/benchmark-renewal-postgres.test.mjs tests/benchmark-development-renewal-browser.test.mjs
-
-      - name: Verify explicitly approved amendment successor without inference
-        env:
-          KATIE_TEST_COMPLETION_CONTROLS: '1'
-          KATIE_TEST_AMENDMENT_SUCCESSOR: '1'
-        run: node --test tests/benchmark-renewal-postgres.test.mjs
-
-      - name: Qualify lifecycle owner amendment in actual PostgreSQL without inference
+      - name: Qualify ordinary developer authority in isolated PostgreSQL without inference
         env:
           KATIE_TEST_COMPLETION_CONTROLS: '1'
           KATIE_TEST_AMENDMENT_SUCCESSOR: '1'
           KATIE_TEST_CAPACITY_RENEWAL: '1'
           KATIE_TEST_LIFECYCLE_AUTHORIZATION: '1'
+          KATIE_TEST_ORDINARY_AUTHORITY: '1'
         run: node --test tests/benchmark-renewal-postgres.test.mjs
 
       - name: Typecheck and check URLs

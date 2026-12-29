@@ -28,7 +28,7 @@ const {executeManagementClaim} = modules({'@/lib/data/supabase/admin': {getSupab
 // A project in the given phase: one Project Director with a developer and an independent reviewer.
 // `refusal` is what PostgreSQL answers to every decision; `correction` is the resource correction it computed for a failed job;
 // `committed` are the saved packages, `contracted` the saved contracts of the workers; `unread` is a table that answers with an error.
-function session({phase = 'research', job = null, saved = null, metered = true, evidence = {}, attention = [], share = 100000, milestone = 0, provider = false, refusal = null, correction = null, committed = [], contracted = [], reviewerDeadline = at(20), reviewerInput = 16000, unread = null} = {}) {
+function session({phase = 'research', job = null, saved = null, metered = true, evidence = {}, attention = [], share = 100000, milestone = 0, refusal = null, correction = null, committed = [], contracted = [], reviewerDeadline = at(20), reviewerInput = 16000, unread = null} = {}) {
   const worker = (nodeId, name, agentId, tools) => ({id: nodeId, project_id: project, parent_id: root, agent_id: agentId, kind: 'worker', management_level: 'worker', name, area: name, depth: 1,
     status: 'active', decision_needed: false, objective: name + ' work', acceptance: ['The work is complete'], tools, token_limit: share, deadline: nodeId === reviewer ? reviewerDeadline : at(30), created_at: at(-9)});
   const rows = {
@@ -57,7 +57,7 @@ function session({phase = 'research', job = null, saved = null, metered = true, 
       then: ok => Promise.resolve(table === unread ? {data: null, error: {message: 'connection lost'}} : {data: single ? selected()[0] ?? null : selected(), error: null}).then(ok)};
     return q;
   }};
-  const answers = {project_provider_mode: provider, project_usage_metered: metered, project_org_attention: attention, project_worker_request_correction: correction, project_org_mission_reopenable: false, project_org_decide: true};
+  const answers = {project_usage_metered: metered, project_org_attention: attention, project_worker_request_correction: correction, project_org_mission_reopenable: false, project_org_decide: true};
   const rpc = async (name, args) => {
     calls.push({name, args}); if (!(name in answers)) throw Error('Unexpected call ' + name);
     if (name === 'project_org_decide' && refusal) throw Error(refused(refusal));
@@ -150,7 +150,7 @@ test('a refused size is named for the contract that was over, whichever commands
 });
 
 test('where usage is a limit, a lead keeps the lower number of attempts it chose and reads what its share has left', async () => {
-  for (const [options, attempts] of [[{metered: false}, 2], [{metered: false, provider: true}, 2], [{metered: true}, 8]]) {
+  for (const [options, attempts] of [[{metered: false}, 2], [{metered: true}, 8]]) {
     const s = session({phase: 'development', milestone: 1, ...options});
     const [stored] = await s.decide([packaged({maxAttempts: 2})]);
     assert.equal(stored.maxAttempts, attempts, JSON.stringify(options));
@@ -238,7 +238,7 @@ test('where usage is a limit, a contract over the share of its worker is named w
   const authorized = await named(session({...limited, job: {}}), [{action: 'authorize_assignment', assignmentId: assignment, smart: contract({tokens: 100001})}]);
   assert.deepEqual([authorized.position, authorized.capacityFields], [1, [field(100001, 100000)]]);
   // Where usage is a record, no share bounds a contract, and none is named.
-  for (const options of [{metered: true}, {metered: false, provider: true}]) {
+  for (const options of [{metered: true}]) {
     const recorded = await named(session({...limited, ...options}), [work(150000)]);
     assert.deepEqual([recorded.position, recorded.capacityFields], [1, undefined], JSON.stringify(options));
   }
@@ -331,7 +331,7 @@ test('the specification of a game may declare what its request really holds', as
 
 test('work that contradicts itself is refused as before, and an appointment lasts as long as its lead', async () => {
   const s = session();
-  const appoint = {action: 'appoint', kind: 'manager', managementLevel: 'functional_director', name: 'Delivery', area: 'delivery', objective: 'Lead the delivery', acceptance: ['Delivered'], tools: ['manage', 'analysis'], paths: [], tokens: 5, deadline: at(24 * 700)};
+  const appoint = {action: 'appoint', kind: 'worker', managementLevel: 'worker', name: 'Delivery', area: 'delivery', objective: 'Do the delivery', acceptance: ['Delivered'], tools: ['analysis'], paths: [], tokens: 5, deadline: at(24 * 700)};
   const [stored, assigned] = await s.decide([appoint, {action: 'assign', nodeId: reviewer, capability: 'analysis', smart: contract({capability: undefined})}]);
   assert.deepEqual(stored, {...appoint, deadline: s.rows.project_organization_nodes[0].deadline});
   assert.deepEqual([assigned.capability, assigned.smart.capability, assigned.smart.deadline], ['analysis', 'analysis', s.rows.project_organization_nodes[2].deadline]);

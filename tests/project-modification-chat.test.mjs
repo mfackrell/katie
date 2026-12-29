@@ -10,7 +10,7 @@ const plain=x=>JSON.parse(JSON.stringify(x));
 const project=()=>({id,actor_id:actor,chat_id:chat,profile:'software',status:'completed',phase:'assessment',objective:'Build an inventory dashboard with persistent records.',clarifications:'Retain keyboard navigation.',repository_id:repo,repository_full_name:'owner/inventory',verified_sha:'a'.repeat(40),baseline_sha:'b'.repeat(40),spec:{requirements:['Inventory records persist.'],allowedPaths:['app/inventory/']},preview:{url:'https://preview.example/inventory',headSha:'a'.repeat(40),deploymentId:1,statusId:2},active_mission_id:null,detail:'Saved state'});
 const source=readFileSync('app/api/chat/route.ts','utf8');
 const segment=(a,b)=>{const start=source.indexOf(a),end=source.indexOf(b,start);assert.ok(start>=0&&end>start);return source.slice(start,end);};
-const early=segment('    const savedBenchmarkProject =','    if (benchmarkRelay &&');
+const early=segment('    const savedDeveloperProject =','    const repoInjectionEnabled =');
 const classifier=segment('    let softwareBuildIntent =','    const pdfReviewContinuation =');
 const dispatch=segment('    const executiveReply=null','    // A verified, file-only PDF upload');
 const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
@@ -24,10 +24,10 @@ function fixture(p=project(),options={}){
  async function run(message){
   const state=progress.applyUserToTaskProgress(progress.emptyTaskProgress(),{messageId:'unrelated-professional-task',text:'Write a CFO biography',projectTransition:{action:'new',sourceQuote:'Write a CFO biography'}});
   const provider={name:'openai',listModels:async()=>[],generate:async params=>{prompts.push(params.user);return {text:JSON.stringify({executionKind:options.kind??'software_build',executionSourceQuote:options.quote??message,action:options.action??'amend',sourceQuote:message,...(options.action==='ambiguous'?{clarification:'Which project?'}:{})}),model:params.modelId,provider:'openai'};}};
-  const result=await vm.runInNewContext(compile(`(async()=>{${early}let contextClassification=null;${classifier}${dispatch}return {projectReply,pdfProgress,softwareBuildIntent,savedProjectChange,benchmarkRelay};})()`),{
+  const result=await vm.runInNewContext(compile(`(async()=>{${early}let contextClassification=null;${classifier}${dispatch}return {projectReply,pdfProgress,softwareBuildIntent,savedProjectChange};})()`),{
    ...controls,...context,...progress,actorId:actor,chatId:chat,message,requestId:'stable-change',requestTracked:options.tracked!==false,
-   isGuestSession:false,currentAgentTask:()=>null,benchmarkIntake:false,developerConversation:options.developer!==false,fileReferences:[],requestImages:[],newAttachments:[],
-   getSupabaseAdminClient:()=>({}),loadFullBenchmarkBinding:async()=>options.benchmark?{trial_id:'old-grant'}:null,
+   isGuestSession:false,currentAgentTask:()=>null,developerConversation:options.developer!==false,fileReferences:[],requestImages:[],newAttachments:[],
+   getSupabaseAdminClient:()=>({}),
    projectForChat:async(a,c)=>{assert.equal(a,actor);assert.equal(c,chat);return p;},
    priorTaskProgress:state,contextProjects:[],freshTaskEvidence:[],freshTaskDescriptions:new Map(),
    taskIdentityText:message,taskProgressUserMessageId:'new-user-turn',attachmentHistory:[],
@@ -67,10 +67,10 @@ test('active scoped work keeps existing amendment authority and a stale project 
 });
 test('failed/stopped and drained blocked final-source requests use new proposals, never resume old authority',async()=>{
  for(const status of ['failed','stopped','blocked'])for(const phase of status==='blocked'?['assessment','browser_check','delivery']:['assessment']){
-  const f=fixture({...project(),status,phase},{benchmark:true}),out=await f.run('Can you add export support');assert.equal(out.benchmarkRelay,false);assert.equal(f.calls[0].name,'create_project_followup');assert.match(out.projectReply,/has not been accepted as complete/);
+  const f=fixture({...project(),status,phase}),out=await f.run('Can you add export support');assert.equal(f.calls[0].name,'create_project_followup');assert.match(out.projectReply,/has not been accepted as complete/);
  }
- const busy=fixture({...project(),status:'blocked',active_mission_id:randomUUID()},{benchmark:true});const out=await busy.run('Can you add export support');assert.equal(busy.prompts.length,1);assert.equal(busy.calls.length,0);assert.match(out.projectReply,/pending work/);
- const denied=fixture({...project(),status:'blocked'},{benchmark:true,rpcError:'Pending provider requests'});await assert.rejects(denied.run('Can you add export support'),/Pending provider/);assert.deepEqual(denied.calls.map(c=>c.name),['create_project_followup']);
+ const busy=fixture({...project(),status:'blocked',active_mission_id:randomUUID()});const out=await busy.run('Can you add export support');assert.equal(busy.prompts.length,1);assert.equal(busy.calls.length,0);assert.match(out.projectReply,/pending work/);
+ const denied=fixture({...project(),status:'blocked'},{rpcError:'Pending provider requests'});await assert.rejects(denied.run('Can you add export support'),/Pending provider/);assert.deepEqual(denied.calls.map(c=>c.name),['create_project_followup']);
 });
 test('fresh interface creation remains a semantic candidate and untracked proposals cannot write',async()=>{
  const f=fixture();for(const text of ['Build a responsive interface','Create a landing page','Implement an API endpoint']){assert.equal(f.controls.startProjectIntent(text),true,text);const fresh=fixture(null,{action:'new'});await fresh.run(text);assert.equal(fresh.calls[0]?.name,'create_work_project');assert.equal(fresh.calls[0].args.p_objective,text);}

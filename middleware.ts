@@ -50,27 +50,13 @@ export async function middleware(request:NextRequest){
   }
   if(path==='/api/session'||path.startsWith('/api/internal/')||
     path.startsWith('/api/health/'))return NextResponse.next();
-  // Canonical mission79 alias proof is a *read-only* server-to-server GET.
-  // The normal Supabase session gate remains mandatory for all other calls,
-  // including owner authorization. Never grant access on a query alone.
-  if(path==='/api/version'&&request.method==='GET'&&
-    process.env.VERCEL_ENV==='production'&&
-    typeof cronSecret==='string'&&cronSecret.length>=16&&
-    /^[a-f0-9]{40}$/.test(process.env.VERCEL_GIT_COMMIT_SHA??'')&&
-    request.nextUrl.searchParams.get('mission79_verify')===process.env.VERCEL_GIT_COMMIT_SHA&&
-    request.headers.get('authorization')==='Bearer '+cronSecret)
-    return NextResponse.next();
   const url=process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key=process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
   if(!url||!key)return NextResponse.json({error:'Session verification unavailable.'},{status:503,headers:noStore});
   const bearer=request.headers.get('authorization');
   const token=bearer?.startsWith('Bearer ')?bearer.slice(7):request.cookies.get(SESSION_ACCESS_COOKIE)?.value;
-  // Never forward a scheduler secret to Auth. A failed machine probe may
-  // still present an owner JWT, which requires normal session verification.
-  // For ordinary requests Auth remains authoritative for opaque sessions too.
-  const machineProbe=path==='/api/version'&&request.nextUrl.searchParams.has('mission79_verify')&&bearer?.startsWith('Bearer ');
-  if(!token||token===cronSecret||token.length>8192||!/^[A-Za-z0-9._~-]+$/.test(token)||
-    (machineProbe&&!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)))
+  // Never forward a scheduler secret to Auth. Auth remains authoritative for opaque sessions.
+  if(!token||token===cronSecret||token.length>8192||!/^[A-Za-z0-9._~-]+$/.test(token))
     return NextResponse.json({error:'Katie session required.'},{status:401,headers:noStore});
   let principal:{id?:unknown;is_anonymous?:unknown};
   try{

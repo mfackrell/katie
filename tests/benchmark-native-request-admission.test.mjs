@@ -55,8 +55,8 @@ test('unmatched, incomplete and output-overrun receipts cannot establish opaque 
 });
 test('actual paid admission reserves normalized bytes and opaque bounds, settles receipts, and fails closed on stage exhaustion',async()=>{
  const proof=createNativeReasoningProvenance(),reserved=[],settled=[];let forwarded=0,deny=false;
- const options={db:{rpc:async(name,args)=>{if(name==='benchmark_gateway_execution_live')return {data:true};reserved.push(args);return deny?{error:{message:'mission capacity exhausted'}}:{data:'operation'};}},
-  grantToken:'synthetic-grant-token-long-enough-123',trialId:'trial',executionEpoch:3,model,upperTokens:120000,providerNamespace:'openai-responses',fullMission:true,reasoningProvenance:proof,
+ const options={db:{rpc:async(name,args)=>{if(name==='developer_gateway_execution_live')return {data:true};reserved.push(args);return deny?{error:{message:'mission capacity exhausted'}}:{data:'operation'};}},
+  grantToken:'synthetic-grant-token-long-enough-123',developerProjectId:'trial',executionEpoch:3,model,upperTokens:120000,providerNamespace:'openai-responses',reasoningProvenance:proof,
   upstream:async body=>{forwarded++;assert.equal(body.max_output_tokens,4096);return response();},recordReceipt:async r=>settled.push(r)};
  await forwardAuthorizedModelRequest({...options,requestBody:bootstrap});
  const replay={...bootstrap,input:[...bootstrap.input,item,{type:'custom_tool_call',call_id:'call',name:'exec',input:'printf safe'},{type:'custom_tool_call_output',call_id:'call',output:[{type:'input_text',text:'safe'}]}]};

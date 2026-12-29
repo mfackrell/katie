@@ -12,8 +12,6 @@ export const draftControls = [
   "tests/standalone-accounting-api.test.ts",
   "tests/standalone-provider-boundary.test.ts",
   "tests/benchmark-native-request-admission.test.mjs",
-  "tests/benchmark-715-paid-launch-guard.test.mjs",
-  "tests/benchmark-paid-dollar-ceiling.test.mjs",
   "tests/lifecycle-authorization.test.mjs",
   "tests/lifecycle-partial-money.test.mjs",
   "tests/policy-engine.test.ts",

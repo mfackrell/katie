@@ -21,7 +21,7 @@ const deferred = () => {
 };
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function fixture({cache = new Map(), managed, benchmarkRelay = false, restorationError} = {}) {
+function fixture({cache = new Map(), managed, restorationError} = {}) {
   const events = [], logs = [], loads = Object.fromEntries(keys.map(key => [key, deferred()]));
   const values = {
     'attachment-history': [{id: 'source-turn'}],
@@ -33,7 +33,7 @@ function fixture({cache = new Map(), managed, benchmarkRelay = false, restoratio
   const load = key => { events.push(`load:${key}`); return loads[key].promise; };
   const environment = {
     actorId: 'actor', chatId: 'chat', verifiedWorkflow: {workflow: {request_id: 'request'}},
-    currentAgentTask: () => managed, benchmarkRelay,
+    currentAgentTask: () => managed,
     performance: {now: () => ++clock}, console: {info: (label, value) => logs.push({label, ...value})},
     cachedWorkflowValue: async (key, reader) => {
       events.push(`checkpoint:${key}`);
@@ -96,7 +96,6 @@ test('saved workflow checkpoints replay without reopening any source and remain 
 });
 
 for (const [name, options, expectedLoads] of [
-  ['benchmark', {benchmarkRelay: true}, [keys[0], keys[2], keys[3]]],
   ['managed attachments disabled', {managed: {snapshot: {attachments: false}}}, [keys[0], keys[2]]],
   ['managed attachments allowed', {managed: {snapshot: {attachments: true}}}, [keys[0], keys[1], keys[2]]],
 ]) test(`preserves ${name} catalog and project exclusions`, async () => {

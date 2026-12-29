@@ -1870,14 +1870,14 @@ test("a failed research job whose manager's sessions failed twice stops by name 
   // Nobody is left to ask: the scheduler leaves the stopped mission to the worker, whose lifecycle branch stops it.
   const stop = await worker.pass();
   assert.deepEqual(stop.result, {claimed: 1, status: 'processed'});
-  assert.deepEqual(stop.calls.map(c => c.name), ['claim_work_project', 'project_provider_mode', 'project_org_schedule', 'project_org_manager_attention',
+  assert.deepEqual(stop.calls.map(c => c.name), ['claim_work_project', 'project_org_schedule', 'project_org_manager_attention',
     'finish_work_project']);
   assert.equal(scheduled(stop), null);
-  assert.deepEqual(stop.calls[3].args, {p_mission: work.mission});
-  assert.equal(stop.calls[3].result, false);
+  assert.deepEqual(stop.calls[2].args, {p_mission: work.mission});
+  assert.equal(stop.calls[2].result, false);
   const detail = 'The research worker failed before its result could be verified: ' + failure + JOB_STOP_END;
-  assert.equal(stop.calls[4].args.p_action, 'block');
-  assert.equal(stop.calls[4].args.p_data.detail, detail);
+  assert.equal(stop.calls[3].args.p_action, 'block');
+  assert.equal(stop.calls[3].args.p_data.detail, detail);
   const p = await project(db, ids.project);
   assert.equal(p.status, 'blocked');
   assert.equal(p.detail, detail);

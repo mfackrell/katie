@@ -30,18 +30,6 @@ function setup(){
    actions:{createWorkflowDispatch:async()=>events.push('dispatch')}}};
  return {context,previous,checkpoint,events,refusals,task,run:()=>runInNewContext(dispatch,context)};
 }
-test('parent capacity continuation binds the prior signed issue and refuses stale transport or identity',async()=>{
- for(const key of ['authorityKind','projectId','taskId','scopeHash','contractHash','accountId','baselineSha','approvalId','releaseSha']){
-  const f=setup();f.previous[key]='changed';assert.equal(await f.run(),false,key);assert.deepEqual(f.events,[]);
-  assert.deepEqual(f.refusals,['one_off_predecessor_or_consent_mismatch'],'a refusal is recorded with a typed reason, never skipped silently');
- }
- for(const key of ['kind','runId','approvalId','releaseSha']){
-  const f=setup();f.checkpoint[key]='changed';assert.equal(await f.run(),false,key);assert.deepEqual(f.events,[]);
- }
- for(const key of ['developerApprovalId','lifecycleProposalId','pregrantTransportRun']){
-  const f=setup();f.task.external[key]='changed';assert.equal(await f.run(),false,key);assert.deepEqual(f.events,[]);
- }
-});
 test('parent amendment uses the ordinary single dispatch claim, including on uncertain acceptance',async()=>{
  for(const uncertain of [false,true]){
   const f=setup();
