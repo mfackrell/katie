@@ -50,11 +50,13 @@ export function gateSteps(manifest){
  return steps.every(Boolean)&&steps.filter(step=>step==='test').length===1?steps:null;
 }
 
+const isSpec=file=>/\.spec\.(ts|tsx|mjs)$/.test(file);
 // What the repository's runner prepares for several files at once (one compilation, one run of vitest) stays together. Every
 // other file is a task of its own. The classification is that of scripts/run-tests.mjs; whatever is unclear goes to it.
 export function regressionTasks(files,read,weights={}){
- const together=[],alone=[];
+ const together=[],alone=[],specs=[];
  for(const file of files){
+  if(isSpec(file)){specs.push(file);continue;}
   const source=file.endsWith('.mjs')?read(file):'';
   (/from\s+["']node:test["']/.test(source)&&!/from\s+["']vitest["']|test-dist/.test(source)?alone:together).push(file);
  }
@@ -63,6 +65,7 @@ export function regressionTasks(files,read,weights={}){
  const weight=file=>Number.isFinite(weights[file])&&weights[file]>0?weights[file]:/postgres|browser|integration|native/.test(file)?slow:usual;
  // The longest first, so that none of them is left over at the end.
  const tasks=alone.map(file=>({name:file,files:[file],weight:weight(file)}));
+ tasks.push(...specs.map(file=>({name:file,files:[file],spec:true,weight:weight(file)})));
  if(together.length)tasks.push({name:'compiled and vitest files',files:together,shared:true,weight:together.reduce((sum,file)=>sum+weight(file),0)});
  return tasks.sort((a,b)=>b.weight-a.weight||(a.name<b.name?-1:1));
 }
@@ -204,6 +207,14 @@ const ONE=`const {runNodeFile,nodeFileTimeout}=${RUNNER};const [file,patience]=p
 try{runNodeFile(file,'/tmp/katie-test-report.json',{timeout});}
 catch(error){console.error(error.cause?.code==='ETIMEDOUT'?'The file did not end within '+timeout/1000+' s and was stopped.':String(error.message));process.exit(1);}`;
 const SHARED=`const {runFiles}=${RUNNER};runFiles(process.argv.slice(1));`;
+// The repository's runner knows the files named *.test.*. A project may have named its own ones *.spec.* instead: nothing ran them,
+// and a test that nobody runs proves nothing. The verifier runs them itself, with the import alias of the application.
+const SPEC=`const {startVitest}=await import('/app/node_modules/vitest/dist/node.js');const files=process.argv.slice(1);
+const run=await startVitest('test',files,{watch:false,allowOnly:false,include:files,reporters:['default']},{resolve:{alias:{'@':'/app'}}});
+const seen=run?.state.getFiles()??[],title=t=>t.suite&&t.suite.name?title(t.suite)+' '+t.name:t.name,all=t=>t.tasks?t.tasks.flatMap(all):[t];
+const errors=files.map(file=>{const own=seen.find(f=>f.name===file),tests=own?all(own):[],bad=tests.filter(t=>t.result?.state!=='pass');
+ return {file,errors:own?.result?.errors?.[0]?.message??(tests.length?'':'The file holds no test that ran.'),failures:bad.map(t=>({title:title(t),message:[t.result?.errors?.[0]?.stack??t.result?.errors?.[0]?.message??'The test did not run.']}))};}).filter(f=>f.errors||f.failures.length);
+await run?.close();if(errors.length||!files.length){console.log('Vitest failure summary: '+JSON.stringify({errors}).slice(0,16000));process.exit(1);}process.exit(0);`;
 const script=(code,...args)=>[process.execPath,'--input-type=module','-e',code,...args];
 
 // The suite of the commit in `root`, ready to run; null when its gate or its runner is not the known one (a historical
@@ -229,15 +240,15 @@ export async function prepareRegression({root,base,changed=null,sandbox,collect=
  // The test files of a commit and their text; null when the runner of its tree does not know the same ones. It is asked inside the
  // sandbox. A link among them is not followed here: it has no text, and the runner in its sandbox says what it is.
  const inventory=commit=>over(commit,async(tree,artifacts)=>{
-  const files=git(tree,'ls-files','-z','--','tests','packages').split('\0').filter(file=>/\.test\.(ts|mjs)$/.test(file)).sort();
+  const tracked=git(tree,'ls-files','-z','--','tests','packages').split('\0'),files=tracked.filter(file=>/\.test\.(ts|mjs)$/.test(file)).sort(),specs=tracked.filter(isSpec).sort();
   const probe=await run([...sandbox(tree,artifacts),...script(PROBE)],60_000,4*1024*1024);
   if(probe.toolchain||probe.timedOut)throw Error(probe.toolchain??'the runner of the tests did not answer within a minute');
   let known=null;try{known=JSON.parse(probe.output.trim().split('\n').at(-1));}catch{/* another runner */}
   return probe.status===0&&files.length&&Array.isArray(known)&&JSON.stringify([...known].sort())===JSON.stringify(files)?
-   new Map(files.map(file=>[file,lstatSync(join(tree,file)).isFile()?readFileSync(join(tree,file),'utf8'):''])):null;
+   new Map([...files,...specs].map(file=>[file,lstatSync(join(tree,file)).isFile()?readFileSync(join(tree,file),'utf8'):''])):null;
  });
  const perform=(commit,task,files,{patience,limitMs})=>over(commit,async(tree,artifacts)=>{
-  const result=await run([...sandbox(tree,artifacts),...(task.shared?script(SHARED,...files):script(ONE,task.name,String(patience)))],limitMs);
+  const result=await run([...sandbox(tree,artifacts),...(task.spec?script(SPEC,...files):task.shared?script(SHARED,...files):script(ONE,task.name,String(patience)))],limitMs);
   if(commit==='HEAD')collect(artifacts);
   if(result.status!==0)return result;
   try{git(tree,'diff','--no-ext-diff','--exit-code','--name-only',commit,'--',...OWN_FILES);return result;}

@@ -89,7 +89,7 @@ test('destroyed runner restores two edits, a new directory/file and deletion; re
 test('unfinished implementation restores source and starts in implementation, never specification',async t=>{
  const f=fixture(t,{phase:'implementation'});f.fresh();await f.validate();const recovery=f.prepare().restore(),phases=[];
  await executeNativeDevelopmentLifecycle({recovery,qualifiedLifecycle:true,runPhase:async (phase,_findings,binding)=>{phases.push(phase);return {phase,reviewedHeadSha:binding?.candidateHead,verdict:'pass',findings:'synthetic independent review'};},commitCandidate:()=>f.completed,verifyCandidate:async()=>({passed:true})});
- assert.deepEqual(phases,['implementation','review','final-review']);assert.equal(readFileSync(join(f.workspace,'app/pilot/new/nested.mjs'),'utf8'),'third new file');
+ assert.deepEqual(phases,['implementation','final-review']);assert.equal(readFileSync(join(f.workspace,'app/pilot/new/nested.mjs'),'utf8'),'third new file');
 });
 
 test('recovered implementation verifies and repairs actual failures under older authorization plans too',async()=>{
@@ -238,10 +238,10 @@ test('restored WIP cannot complete without deterministic acceptance and final in
 });
 
 test('completed-phase summaries fit the unchanged checkpoint envelope alongside full repair findings',async()=>{
- let completed;
+ let completed,reviews=0;
  const findings='CHANGES_REQUESTED '+('finding '.repeat(1500)),detail='failure '.repeat(1500);
  await executeNativeDevelopmentLifecycle({qualifiedLifecycle:true,onCompleted:value=>{completed={...completed,...value};},
-  runPhase:async (phase,_findings,binding)=>({phase,reviewedHeadSha:binding?.candidateHead,verdict:phase==='review'?'changes_requested':'pass',findings:phase==='review'?findings:'PASS'}),
+  runPhase:async (phase,_findings,binding)=>{const first=phase==='final-review'&&!reviews++;return {phase,reviewedHeadSha:binding?.candidateHead,verdict:first?'changes_requested':'pass',findings:first?findings:'PASS'};},
   commitCandidate:()=> 'a'.repeat(40),verifyCandidate:async()=>({passed:true,detail})});
  assert.equal(completed.initialReview.verdict,'changes_requested');assert.equal(completed.review.verdict,'pass');assert.ok(Buffer.byteLength(completed.review.findings)<=1600);
  assert.ok(Buffer.byteLength(completed.verification.detail)<=1600);

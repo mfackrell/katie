@@ -14,7 +14,7 @@ import {gameFixture} from './fixtures/game-project.mjs';
 const child=readFileSync('scripts/benchmark/native-development-child.mjs','utf8');
 /** The prompt of a round, composed by the statements of the start script itself. */
 function promptOf(phase,request,rounds='5',worker=null){
- const start=child.indexOf('const prompts='),end=child.indexOf('const {reviewMessage}=',start),composed=/\broot,prompt:(.+?),reviewImages,/.exec(child)?.[1];
+ const start=child.indexOf('const prompts='),end=child.indexOf('const {reviewMessage',start),composed=/\broot,prompt:(.+?),reviewImages,/.exec(child)?.[1];
  assert.ok(start>0&&end>start&&composed);
  const read=(path,encoding)=>{assert.deepEqual([path,encoding],['/trusted/AGENT_REQUEST.md','utf8']);return request;};
  return vm.runInNewContext(child.slice(start,end)+composed,{phase,baseline:'a'.repeat(40),process:{env:{KATIE_NATIVE_VISUAL_REVIEW:'0',KATIE_NATIVE_ROUND_CALLS:rounds}},readFileSync:read,nativePromptRequest,worker,NATIVE_COMMAND_OUTPUT_BYTES});

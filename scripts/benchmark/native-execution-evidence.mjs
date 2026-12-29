@@ -23,7 +23,7 @@ export function summarizeNativeEvent(event,secrets=[]){
   base.itemType=item.type;base.itemId=hash(item.id).slice(0,16);
   base.status=['in_progress','completed','failed'].includes(item.status)?item.status:null;
   if(item.type==='command_execution'){
-   base.commandHash=hash(item.command);base.exitCode=Number.isInteger(item.exit_code)?item.exit_code:null;
+   base.commandHash=hash(item.command).slice(0,16);base.exitCode=Number.isInteger(item.exit_code)?item.exit_code:null;
    // Never retain command arguments or command output: reads can contain protected data.
    base.outputBytes=Buffer.byteLength(String(item.aggregated_output??''));
    base.errors=['Permission denied','Read-only file system','No such file or directory','command not found','not a git repository'].filter(x=>String(item.aggregated_output??'').includes(x));

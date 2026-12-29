@@ -12,7 +12,7 @@ test('command evidence distinguishes failed execution without retaining protecte
  const event=summarizeNativeEvent({type:'item.completed',item:{id:'tool-1',type:'command_execution',status:'failed',command:'cat /trusted/AGENT_REQUEST.md; echo '+secret,exit_code:1,aggregated_output:'protected transcript '+secret+'\nPermission denied\nRead-only file system'}} ,[secret]);
  assert.equal(event.exitCode,1);assert.equal(event.status,'failed');
  assert.deepEqual(event.errors,['Permission denied','Read-only file system']);
- assert.ok(event.outputBytes>0);assert.match(event.commandHash,/^[a-f0-9]{64}$/);
+ assert.ok(event.outputBytes>0);assert.match(event.commandHash,/^[a-f0-9]{16}$/);
  const serialized=JSON.stringify(event);
  for(const forbidden of [secret,'protected transcript','/trusted/AGENT_REQUEST.md','aggregated_output'])assert.ok(!serialized.includes(forbidden));
  const succeeded=summarizeNativeEvent({type:'item.completed',item:{id:'tool-2',type:'command_execution',status:'completed',command:'true',exit_code:0,aggregated_output:''}});

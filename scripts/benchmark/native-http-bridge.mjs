@@ -2,7 +2,7 @@ import {createNativeReasoningProvenance,nativeAdmissionDiagnostic} from './nativ
 import {createServer} from 'node:http';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {forwardAuthorizedModelRequest} from './authenticated-native-gateway.mjs';
-import {assertNativeRequestTools,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE,NATIVE_OUTPUT_LEFT_OUT_NOTICE} from './shared-native-policy.mjs';
+import {assertNativeRequestTools,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE,NATIVE_OUTPUT_LEFT_OUT_NOTICE,NATIVE_REPEATED_OUTPUT_NOTICE} from './shared-native-policy.mjs';
 import {providerCreditExhausted} from './native-run-policy.mjs';
 import {NATIVE_CONVERSATION_FULL_NEW_SESSION} from './shared-native-phase.mjs';
 export {NATIVE_ROUND_END_NOTICE};
@@ -72,6 +72,20 @@ function nativeTooLongReply(model){
 const withoutOpenedPictures=body=>!Array.isArray(body?.input)?body:{...body,input:body.input.map(item=>
  ['function_call_output','custom_tool_call_output'].includes(item?.type)&&Array.isArray(item.output)&&item.output.some(part=>part?.type==='input_image')
   ?{...item,output:item.output.map(part=>part?.type==='input_image'?{type:'input_text',text:NATIVE_PICTURE_NOTICE}:part)}:item)};
+// Of a command that was repeated with the same output, only the first output is sent. The answer depends on nothing but what
+// stands before it, so the beginning of the conversation stays the same from request to request and the provider's cache holds.
+export function withoutRepeatedOutputs(body){
+ if(!Array.isArray(body?.input))return body;
+ const commands=new Map(),seen=new Set();
+ return {...body,input:body.input.map(item=>{
+  if(['function_call','custom_tool_call'].includes(item?.type))commands.set(item.call_id,item.name+'\0'+(item.arguments??item.input));
+  if(!isOutput(item)||typeof item.output!=='string'||!commands.has(item.call_id))return item;
+  // The SDK writes the time a command took above its output.
+  const at=item.output.indexOf('\nOutput:\n'),output=at<0?item.output:item.output.slice(at),key=commands.get(item.call_id)+'\0'+output;
+  if(output.length<=2*NATIVE_REPEATED_OUTPUT_NOTICE.length||!seen.has(key)){seen.add(key);return item;}
+  return {...item,output:NATIVE_REPEATED_OUTPUT_NOTICE};
+ })};
+}
 export function nativeChildInterruptionRetryable(outcome,gatewayFailure){
  return !gatewayFailure&&outcome?.code===null&&['SIGKILL','SIGHUP'].includes(outcome?.signal);
 }
@@ -116,6 +130,8 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    body=JSON.parse(raw);
    assertNativeRequestTools(body);
    if(worker)body=withoutOpenedPictures(body);
+   // The request for a summary may lose its oldest outputs, so there every output stays.
+   if(worker&&!asksForSummary(body))body=withoutRepeatedOutputs(body);
    // Preserve completed tool writes BEFORE admission can reject the next call.
    // This callback has no authority to reserve tokens or issue execution grants.
    await beforeRequest();

@@ -15,10 +15,10 @@ function scenario(overrides={}){
   onCompleted:value=>snapshots.push(structuredClone(value)),...overrides};
  return {options,events,snapshots};
 }
-test('exact restored Task 4A candidate commits and verifies before two mandatory independent reviews; zero implementation requests',async()=>{
+test('exact restored Task 4A candidate commits and verifies before the mandatory independent review; zero implementation requests',async()=>{
  const s=scenario();const r=await executeNativeDevelopmentLifecycle(s.options);
- assert.deepEqual(s.events,['commit','verify','review','final-review']);assert.equal(r.repairPerformed,false);
- assert.equal(r.candidateHead,'a'.repeat(40));assert.equal(r.review.phase,'review');assert.equal(r.finalReview.phase,'final-review');
+ assert.deepEqual(s.events,['commit','verify','final-review']);assert.equal(r.repairPerformed,false);
+ assert.equal(r.candidateHead,'a'.repeat(40));assert.equal(r.review.phase,'final-review');assert.equal(r.finalReview.phase,'final-review');
  assert.equal(s.options.recovery.verification,'unverified');assert.equal(s.options.recovery.lastCompleted.review,undefined);
 });
 for(const kind of ['deterministic','infrastructure'])test(`${kind} verification failure cannot review or complete`,async()=>{
@@ -48,7 +48,7 @@ test('ordinary development and other recovered checkpoints retain implementation
  const other={...record,checkpointSha:'f'.repeat(40)};assert.equal(createTask4aVerificationFirstCapability(other,restored()),null);
  for(const recovery of [null,{phase:'implementation',checkpointSha:other.checkpointSha}]){
   const phases=[];await executeNativeDevelopmentLifecycle({recovery,commitCandidate:()=> 'a'.repeat(40),verifyCandidate:()=>({passed:true}),runPhase:async(phase,_f,b)=>{phases.push(phase);return {verdict:'pass',findings:'reviewed',reviewedHeadSha:b?.candidateHead};}});
-  assert.deepEqual(phases,['implementation','review','final-review']);
+  assert.deepEqual(phases,['implementation','final-review']);
  }
 });
 for(const denied of ['expired authority','exhausted financial capacity'])test(`${denied} still denies independent review; no completion`,async()=>{
@@ -62,7 +62,7 @@ test('neither missing nor wrong-head independent review can complete',async()=>{
 });
 test('genuine independent findings retain bounded repair and fresh verification/review',async()=>{
  let reviews=0;const s=scenario({runPhase:async(phase,_f,b)=>{s.events.push(phase);return {verdict:reviews++===0?'changes_requested':'pass',findings:'Correct demonstrated defect',reviewedHeadSha:b?.candidateHead};}});
- await executeNativeDevelopmentLifecycle(s.options);assert.deepEqual(s.events,['commit','verify','review','repair','commit','verify','final-review']);
+ await executeNativeDevelopmentLifecycle(s.options);assert.deepEqual(s.events,['commit','verify','final-review','repair','commit','verify','final-review']);
 });
 test('trusted host creates capability only after authenticated restoration; existing grant and spending gates remain',async()=>{
  const host=readFileSync('scripts/benchmark/native-development-host.mjs','utf8');
@@ -93,6 +93,6 @@ test('failed verification checkpoint authenticates and resumes deterministic ver
  const input={record:next,task:{id:record.taskId,repository_full_name:'mfackrell/katie'},context,project:{id:record.projectId,approved_hash:record.approvedScopeHash,approval_hash:record.approvedScopeHash,active_mission_id:'mission'},trialId:null,authorityKind:'ordinary-developer',accountId:'account',readOne:async table=>rows[table]};
  await validateRecoveryRecords(input);
  const calls=[];await executeNativeDevelopmentLifecycle({recovery:{phase:'review',checkpointSha:next.checkpointSha,completedCheckpointSha:next.completedCheckpointSha,lastCompleted:last},commitCandidate:()=>assert.fail('no implementation'),verifyCandidate:async()=>{calls.push('verify');return {passed:true};},runPhase:async(phase,_f,b)=>{calls.push(phase);return {verdict:'pass',findings:'independent',reviewedHeadSha:b.candidateHead};}});
- assert.deepEqual(calls,['verify','review','final-review']);
+ assert.deepEqual(calls,['verify','final-review']);
  delete last.verification.pending;await assert.rejects(validateRecoveryRecords(input),/pending verification evidence missing/);
 });

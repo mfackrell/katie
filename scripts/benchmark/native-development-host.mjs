@@ -8,6 +8,7 @@ import {PROVIDER_EXECUTION_MODEL,providerExecutionForwarder} from './provider-ex
 import {validateProviderFinalReviewHistory} from './provider-execution-recovery.mjs';
 import {readOrdinaryNativeAuthority,readOrdinaryLifecycleCapacity,classifyTask4aRecoveryHistory} from './ordinary-native-authority.mjs';
 import {readNativeLifecycleCapacity} from './native-capacity-forecast.mjs';
+import {testChangesOf,approvedTestChanges} from './native-test-changes.mjs';
 import {executeNativeDevelopmentLifecycle,nativeProgressIdentity,compactNativeLifecycle} from './native-development-lifecycle.mjs';
 import {readNativeDeliveryPlan,createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopError,classifyNativeStop,creditStopDetail,nativeCapacityFunctionAbsent,NATIVE_RUN_POLICY} from './native-run-policy.mjs';
 import {readVerificationResult,boundVerificationResult,verificationInconclusive,verificationStopSummary,verificationLogTail} from './native-verification-summary.mjs';
@@ -457,6 +458,7 @@ if(issueError||(providerExecution?grantResult!==true:typeof grantId!=='string'||
 forecastGrantId=grantId;
 const clientToken=randomBytes(32).toString('base64url');
 const root=mkdtempSync(join(tmpdir(),'katie-trusted-gateway-'));
+const writerHome=join(root,'writer-home');mkdirSync(writerHome,{mode:0o700});
 const workerRequestFile=workerRequestView?join(root,'worker-request.md'):requestFile;
 if(workerRequestView)writeFileSync(workerRequestFile,workerRequestView.text,{mode:0o400,flag:'wx'});
 const evidencePath=process.env.KATIE_NATIVE_EVIDENCE_FILE;
@@ -662,7 +664,9 @@ try{
     '--ro-bind',join(process.env.RUNNER_TEMP,'native-host','shared-native-policy.mjs'),'/trusted/shared-native-policy.mjs',
     ...(supplied?['--ro-bind',join(root,'review-findings.txt'),'/trusted/review-findings.txt']:[]),
     ...(visual?['--ro-bind',visual.directory,'/trusted/visual']:[]),
-    '--ro-bind',workerRequestFile,'/trusted/AGENT_REQUEST.md'
+    '--ro-bind',workerRequestFile,'/trusted/AGENT_REQUEST.md',
+    // The conversation of the writer, for its next phase of this run. The host never reads what lies there.
+    ...(worker&&!reviewing?['--dir','/writer','--bind',writerHome,'/writer/home']:[])
    ],
    extraEnv:[
     '--setenv','KATIE_NATIVE_MODEL',providerExecution?PROVIDER_EXECUTION_MODEL:approval.model,
@@ -670,6 +674,7 @@ try{
     '--setenv','KATIE_NATIVE_BASELINE_SHA',proof.baselineSha
     ,...(visual?['--setenv','KATIE_NATIVE_VISUAL_REVIEW','1']:[])
     ,...(worker?['--setenv','KATIE_NATIVE_WORKER','1']:[])
+    ,...(worker&&!reviewing?['--setenv','KATIE_NATIVE_WRITER_HOME','/writer/home']:[])
     // Under a delivery plan, a writing turn that left nothing to commit is followed up (same phase
     // instance, same caps) before the lifecycle judges its progress.
     ,...(planGated&&!forecastRules&&!reviewing?['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1','--setenv','KATIE_NATIVE_WRITE_SCOPE',JSON.stringify(wipContext.allowedPaths)]:[])
@@ -691,7 +696,7 @@ try{
   preserveWip();
   if(outcome.code!==0||providerExecution&&gatewayFailure)throw Object.assign(new Error('NATIVE_HOST_DENIED: native '+phase+' failed; evidence retained'),{nativeChildOutcome:outcome});
   lastCompleted={...lastCompleted,phase};
-  if(!reviewing)return null;
+  if(!reviewing){phaseEvidence.session=output.split('\n').findLast(line=>line.startsWith('NATIVE_WRITER_SESSION='))?.slice(22);return null;}
   const marker=output.split('\n').filter(x=>x.startsWith('NATIVE_REVIEW_RESULT=')).at(-1);
   if(!marker)denied('missing independent '+phase+' decision');
   let decision;try{decision=JSON.parse(marker.slice('NATIVE_REVIEW_RESULT='.length))}
@@ -699,6 +704,7 @@ try{
   if(decision.phase!==phase||!['pass','changes_requested'].includes(decision.verdict)||
      typeof decision.findings!=='string'||!decision.findings.trim())
     denied('invalid independent review verdict');
+  decision.approvedTestChanges=approvedTestChanges(decision.findings);
   decision.findings=sanitizeEvidence(decision.findings,diagnosticSecrets,12000);
   if(visualPhase){
    decision.visualEvidence=bindVisualReview(visualPhase.evidence,decision,visualPhase.acceptedHashes);
@@ -747,7 +753,7 @@ try{
        seconds:Math.ceil((Date.now()-phaseStarted)/1000),operationIds:capacityReceipts.map(r=>r.operationId)});
       capacityObservations.splice(0,Math.max(0,capacityObservations.length-64));saveDiagnostics();
      }
-     if(['review','final-review'].includes(phase))capacityCompletedStages.add(phase==='review'?'initial_review':'final_review');
+     if(['review','final-review'].includes(phase))for(const stage of phase==='review'?['initial_review']:['initial_review','final_review'])capacityCompletedStages.add(stage);
      capacityPhase=null;phaseBudget.end();return result;
     }
    catch(error){
@@ -861,6 +867,7 @@ try{
   typeof proof.approvalId==='string'&&priorVisualRecovery.record.approvalId!==proof.approvalId);
  const lifecycle=await executeNativeDevelopmentLifecycle({recovery,runPhase:safelyRunPhase,bounds:deliveryBounds,deadline:runDeadline,verifyFirst:!forecastRules,freshAuthority:freshRecoveryAuthority,observations:capacityObservations,commitCandidate,verifyCandidate:head=>verifyCandidate(head),qualifiedLifecycle,verificationFirstCapability,
   completeVerification:related?head=>verifyCandidate(head,'suite'):null,
+  testChanges:head=>testChangesOf((...args)=>git(...args),wipContext.baseSha,head),
   maxRepairIterations:providerExecution?0:undefined,
   candidateIdentity:()=>git('rev-parse','HEAD^{tree}'),
   progressIdentity:head=>nativeProgressIdentity(git('ls-tree','-r',head),git('rev-parse',head+'^{tree}'),wipContext.allowedPaths),

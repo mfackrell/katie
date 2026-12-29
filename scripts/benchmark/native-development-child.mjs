@@ -1,9 +1,9 @@
 // Trusted SDK bootstrap: invoked inside the isolated repository worktree.
 // No Supabase service role or upstream provider secret enters this process.
-import {mkdirSync,writeFileSync,readFileSync} from 'node:fs';
+import {existsSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {summarizeNativeEvent,worktreeEvidence,worktreeMatchesHead,worktreeState} from '/trusted/native-execution-evidence.mjs';
-import {executeSharedNativePhase,assertNativeArmPhase,nativePromptRequest} from '/trusted/shared-native-phase.mjs';
+import {executeSharedNativePhase,assertNativeArmPhase,nativePromptRequest,nativeContinuedRepair} from '/trusted/shared-native-phase.mjs';
 import {NATIVE_GATEWAY_URL,NATIVE_WORKER,NATIVE_COMMAND_OUTPUT_BYTES,nativeCodexConfig,assertNativeEffectivePolicy} from '/trusted/shared-native-policy.mjs';
 // Public ESM entry of the pinned SDK; CommonJS resolution rejects its import-only exports.
 import {Codex} from '/work/node_modules/@openai/codex-sdk/dist/index.js';
@@ -17,11 +17,14 @@ const phase=process.env.KATIE_NATIVE_PHASE||'implementation';
 assertNativeArmPhase(arm,phase);
 const baseline=process.env.KATIE_NATIVE_BASELINE_SHA;
 if(!/^[a-f0-9]{40}$/.test(baseline??''))throw Error('NATIVE_BASELINE_MISSING');
-const root='/work',home='/tmp/native-home',state=join(home,'.codex');
+// The writer of a run keeps its home from one writing phase to the next. A reviewer always gets an empty one.
+const kept=process.env.KATIE_NATIVE_WRITER_HOME==='/writer/home';
+const root='/work',home=kept?'/writer/home':'/tmp/native-home',state=join(home,'.codex'),lastThread=join(home,'last-thread');
 mkdirSync(state,{recursive:true});
 const gateway=NATIVE_GATEWAY_URL;
 const worker=process.env.KATIE_NATIVE_WORKER==='1'?NATIVE_WORKER:null;
 writeFileSync(join(state,'config.toml'),nativeCodexConfig(gateway,worker,phase));
+const earlierThread=kept&&phase==='repair'&&worker&&existsSync(lastThread)&&existsSync('/trusted/review-findings.txt')?readFileSync(lastThread,'utf8').trim():'';
 const bearer=process.env.KATIE_NATIVE_BRIDGE_TOKEN;
 const model=process.env.KATIE_NATIVE_MODEL;
 assertNativeEffectivePolicy({gateway,model,arm,phase});
@@ -75,10 +78,15 @@ const followUp=!reviewing&&process.env.KATIE_NATIVE_UNCHANGED_FOLLOW_UP==='1';
 const writeScope=JSON.parse(process.env.KATIE_NATIVE_WRITE_SCOPE??'null');
 const restored=followUp&&!worktreeMatchesHead(root,writeScope)?worktreeState(root,writeScope):null;
 const unchanged=followUp?()=>restored?worktreeState(root,writeScope)===restored:worktreeMatchesHead(root,writeScope):null;
-const {reviewMessage}=await executeSharedNativePhase({
+const {reviewMessage,threadId,resumed}=await executeSharedNativePhase({
+ resume:/^[\w-]{1,100}$/.test(earlierThread)?{threadId:earlierThread,input:nativeContinuedRepair(readFileSync('/trusted/review-findings.txt','utf8'),allowance)}:null,
  Codex,arm,phase,gateway,bearer,model,home,state,root,prompt:anchored+nativePromptRequest(readFileSync('/trusted/AGENT_REQUEST.md','utf8'),worker),reviewImages,unchanged,worker:worker&&restored?{...worker,unchangedTurns:1}:worker,
  onEvent:event=>{const safe=summarizeNativeEvent(event,[bearer]);if(safe&&event.type==='item.completed'&&['command_execution','file_change'].includes(event.item?.type))safe.worktree=worktreeEvidence(root,[bearer]);if(safe)process.stdout.write('NATIVE_EXECUTION_EVENT='+JSON.stringify(safe)+'\n');}
 });
+if(kept&&!reviewing){
+ if(threadId)writeFileSync(lastThread,threadId);
+ process.stdout.write('NATIVE_WRITER_SESSION='+(resumed?'continued':'new')+'\n');
+}
 if(phase==='review'||phase==='final-review'){
  const verdict=/^PASS(?:\s|$)/.test(reviewMessage.trim())?'pass':'changes_requested';
  let visualReview=null;

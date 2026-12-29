@@ -56,7 +56,7 @@ test('six-image proof remains exact through bounded Git checkpoints, runner dele
   runPhase:async phase=>{phases.push(phase);return {phase,reviewedHeadSha:f.head,verdict:'pass',findings:prose,visualEvidence:f.proof};},
   onCompleted:(evidence,complete)=>{last={...last,...evidence};full=complete;record=writer.save({phase:'final-review',boundary:true,reviewFindings:prose,lastCompleted:last});}
  });
- assert.deepEqual(phases,['implementation','review','final-review']);
+ assert.deepEqual(phases,['implementation','final-review']);
  assert.ok(Buffer.byteLength(JSON.stringify(full))>40000,'Allowed full six-profile evidence exceeds old inline checkpoint capacity');
  assert.equal(last.review.visualEvidence,undefined);assert.match(last.review.visualEvidenceDigest,/^[a-f0-9]{64}$/);
  full={...full,lifecycle};last={...last,lifecycle:compactNativeLifecycle(lifecycle)};
