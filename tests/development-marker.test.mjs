@@ -17,7 +17,7 @@ const between=(from,to)=>{
  assert.ok(start>0&&end>start&&source.indexOf(from,start+1)<0,'The place is in the source once: '+from);
  return ts.transpileModule(source.slice(start,end+to.length),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
 };
-const dispatch=between('const routed=providerDeadline?',"toString('base64url')+' -->\\n\\n';"),native=between('const projectHeader=projectMarker(','reviewModel:a.model}));');
+const dispatch=between('const routed=await chooseTrustedGithubModels(',"toString('base64url')+' -->\\n\\n';"),native=between('const projectHeader=projectMarker(','reviewModel:a.model}));');
 const text=json=>'<!-- katie-project: '+Buffer.from(json).toString('base64url')+' -->';
 
 const fixture=gameFixture(),scope=['app/counter/','tests/counter.test.mjs'];
@@ -26,17 +26,16 @@ const binding=over=>({version:1,organizationVersion:1,projectId:'0f8fad5b-d9cb-4
 const bindings=[];
 for(const paths of [{},{cumulativePaths:scope},{cumulativePaths:null}])for(const game of [{},{game:fixture.game,gameFinal:true},{game:fixture.game,gameFinal:false}])bindings.push(binding({...paths,...game}));
 
-test('a dispatch writes the marker it wrote before, for every binding and every kind of dispatch',async()=>{
+test('a dispatch writes the marker it wrote before, for every binding',async()=>{
  let compared=0;const texts=new Set();
- for(const project of bindings)for(const providerDeadline of [null,'2099-01-01T00:00:00.000Z'])for(const benchmarkModel of [undefined,'gpt-5.3-codex'])for(const benchmarkContractHash of ['','f'.repeat(64)]){
+ for(const project of bindings){
   const chosen={codingModel:'gpt-5.3-codex',reviewModel:'gpt-5.4'},before=JSON.stringify(project);
-  const written=await vm.runInNewContext(`(async()=>{let projectHeader='';${dispatch};return projectHeader;})()`,{project,providerDeadline,benchmarkModel,benchmarkContractHash,projectMarkerContext,Buffer,
+  const written=await vm.runInNewContext(`(async()=>{let projectHeader='';${dispatch};return projectHeader;})()`,{project,projectMarkerContext,Buffer,
    task:{input:'input',snapshot:{instructions:'instructions'}},chooseTrustedGithubModels:async request=>{assert.equal(request,'input\ninstructions');return chosen;}});
-  const routed=providerDeadline||benchmarkModel?{codingModel:'gpt-5.3-codex',reviewModel:'gpt-5.3-codex'}:chosen;
-  assert.equal(written,text(frozenDispatchMarker(project,routed,{benchmarkContractHash,providerDeadline}))+'\n\n');
+  assert.equal(written,text(frozenDispatchMarker(project,chosen))+'\n\n');
   assert.equal(JSON.stringify(project),before);compared++;texts.add(written);
  }
- assert.equal(compared,72);assert.equal(texts.size,36,'Six bindings and six kinds of dispatch differ from each other; no wider scope and a null one are the same');
+ assert.equal(compared,9);assert.equal(texts.size,6,'Six bindings differ from each other; no wider scope and a null one are the same');
 });
 test('an approved coding run writes the marker it wrote before, for every binding',()=>{
  for(const c of bindings){

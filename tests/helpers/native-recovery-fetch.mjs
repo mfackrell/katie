@@ -26,8 +26,9 @@ import {join,basename} from 'node:path';
 import {syncBuiltinESMExports} from 'node:module';
 const remove=fs.rmSync;
 fs.rmSync=function(path,options){
- try{if(typeof path==='string'&&basename(path).startsWith('katie-trusted-gateway-')){
-  const source=join(path,'project-acceptance.json');
+ // The complete suite at the end of a run opens no page, and before it the host removes what the page showed.
+ try{if(typeof path==='string'&&(basename(path).startsWith('katie-trusted-gateway-')||basename(path)==='project-acceptance.json')){
+  const source=basename(path)==='project-acceptance.json'?path:join(path,'project-acceptance.json');
   if(fs.existsSync(source)){
    const bytes=fs.readFileSync(source);assert.ok(bytes.length<64000);
    fs.writeFileSync(join(process.env.RUNNER_TEMP,'qualification-browser-acceptance.json'),bytes);
