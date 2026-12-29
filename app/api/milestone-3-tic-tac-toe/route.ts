@@ -40,7 +40,7 @@ type AttemptExecutor = (params: {
   legalMoves: number[];
 }) => Promise<AttemptGenerationResult>;
 
-export type RoutedMoveResult =
+type RoutedMoveResult =
   | { outcome: 'success'; move: number; provider: string; model: string; attempts: AiAttemptRecord[] }
   | { outcome: 'failure'; reason: string; attempts: AiAttemptRecord[] };
 
@@ -136,7 +136,7 @@ function extractJsonCandidates(text: string): string[] {
   return [...new Set(candidates.filter(Boolean))];
 }
 
-export function extractMoveFromProviderText(text: string): number | null {
+function extractMoveFromProviderText(text: string): number | null {
   for (const candidate of extractJsonCandidates(text)) {
     try {
       const parsed = JSON.parse(candidate) as { move?: unknown };
@@ -186,7 +186,7 @@ function logAttempt(record: AiAttemptRecord): void {
   });
 }
 
-export async function resolveMoveWithRetries(params: {
+async function resolveMoveWithRetries(params: {
   turnId: string;
   board: Cell[];
   legalMoves: number[];
