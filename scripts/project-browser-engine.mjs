@@ -54,6 +54,15 @@ export async function launchLocalChromium(launch,deadline){
   return launch(remaining());
  }
 }
+// A picture is taken of a page that has loaded and come to rest. A deployed page may keep a connection open or ask its
+// server again and again, and is complete all the same: once it is loaded, silence of its network is awaited for a while
+// and never required. What still moves is caught by the measurements themselves. Offline the page has to fall silent.
+const DEPLOYED_SETTLE_MS=8_000;
+export async function settleNetwork(page,{deployed,timeout}){
+  if(!deployed)return page.waitForLoadState('networkidle',{timeout});
+  await page.waitForLoadState('load',{timeout});
+  await page.waitForLoadState('networkidle',{timeout:Math.min(timeout,DEPLOYED_SETTLE_MS)}).catch(error=>{if(!/^page\.waitForLoadState: Timeout/.test(String(error?.message)))throw error;});
+}
 export function localRequestAllowed(raw, origin, method = 'GET') {
   try {
     const url = new URL(raw);
@@ -208,7 +217,7 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
         const navigationReady = deployed ? 'domcontentloaded' : 'networkidle';
         const opened = await page.goto(origin + contract.path, { waitUntil: navigationReady, timeout: stepTimeout() });
         if(visualProfile){
-          await page.waitForLoadState('networkidle',{timeout:stepTimeout()});
+          await settleNetwork(page,{deployed,timeout:stepTimeout()});
           await page.evaluate(()=>document.fonts.ready);
           const {allIssues,...observed}=await inspectVisualPage(page,visualProfile,{pixels:perception,cache,complete:true,deadline:Date.now()+stepTimeout()});
           if(control){

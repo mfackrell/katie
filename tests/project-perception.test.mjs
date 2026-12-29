@@ -1,9 +1,11 @@
 import test,{after} from 'node:test';
 import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
 import {chromium as playwright} from 'playwright-core';
 import chromium from '@sparticuz/chromium';
 import {PERCEPTION,MEASURE_ATTEMPTS,PixelProbe,contrastRatio,textMetrics,edgeMetrics,boundaryVisible,paintMetrics,judgeTarget,measureTarget} from '../scripts/project-perception.mjs';
 import {MATRIX_PROFILES,inspectVisualPage,gatherVisualPage} from '../scripts/project-visual-check.mjs';
+import {settleNetwork} from '../scripts/project-browser-engine.mjs';
 
 // Every fixture below is synthetic: generic pages built inside this file.
 const profile=id=>MATRIX_PROFILES.find(p=>p.id===id);
@@ -447,4 +449,29 @@ test('sub-pixel anti-aliasing, which covers the colour channels of an edge pixel
  // A channel the forced fill cannot reveal still has to lie between the backdrop and the fill.
  const tinted=stems(LIGHT);for(let x=0;x<6;x++)paint(tinted,11+x*8,8,2,24,[LIGHT[0],DARK[1],LIGHT[2]]);
  assert.notEqual(textMetrics(tinted,backdrop,stems(MAGENTA),region,MAGENTA,1,{colour:[LIGHT[0],255,LIGHT[2]],alpha:1,opacity:1}).mode,'styled');
+});
+
+test('page audit: what a closed details holds is not judged until it is open',{timeout:60_000},async()=>{
+ const html=open=>`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="background:#0b0b0d;color:#f4f4f5;font:16px sans-serif"><details${open}><summary style="min-height:44px">Sign in</summary><input id="small" aria-label="Email" style="box-sizing:border-box;height:20px"></details><p style="min-height:900px">Below</p>`;
+ for(const [open,expected] of [['',[]],[' open',['control-size']]])for(const view of [PORTRAIT,DESKTOP])await withPage(view,html(open),async p=>{
+  assert.deepEqual(codes(await audit(p,view)).filter(code=>/control/.test(code)),expected,view.id+open);
+ });
+});
+
+test('a deployed page that never falls silent is pictured once it has loaded; one that never loads is not',{timeout:60_000},async()=>{
+ const waiting=[],server=createServer((request,response)=>{
+  if(request.url==='/open'||request.url==='/hang.css'){waiting.push(response);return;}
+  response.setHeader('content-type','text/html');
+  response.end(request.url==='/never'?'<!doctype html><link rel="stylesheet" href="/hang.css"><p>x':'<!doctype html><p>x</p><script>fetch("/open").catch(()=>{})</script>');
+ });
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+ const origin='http://127.0.0.1:'+server.address().port,context=await(await browser()).newContext();
+ try{
+  const page=await context.newPage();
+  await page.goto(origin+'/streams',{waitUntil:'domcontentloaded'});
+  await settleNetwork(page,{deployed:true,timeout:15_000});
+  await assert.rejects(settleNetwork(page,{deployed:false,timeout:1_000}),/Timeout/);
+  await page.goto(origin+'/never',{waitUntil:'commit'});
+  await assert.rejects(settleNetwork(page,{deployed:true,timeout:1_000}),/Timeout/);
+ }finally{await context.close();for(const response of waiting)response.destroy();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 });

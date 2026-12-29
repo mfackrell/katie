@@ -813,6 +813,10 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   files that the previous attempt of the project saved into the checkout
   (`continueEarlierAttempt` in `native-wip-recovery.mjs`), so finished work is
   corrected and never depends on a worker choosing to take it over.
+- **A deployed page is judged once it has loaded.** Silence of its network is
+  awaited for a few seconds and not required (`settleNetwork` in
+  `project-browser-engine.mjs`): a live page may keep asking its server. What a
+  closed `<details>` holds is not judged.
 - The verifier describes every stage in `detail` (why it failed, was skipped or
   stayed inconclusive) and lists in `failures` what failed in it, up to 40
   entries: each type error, each failed test with its error and its place, each
