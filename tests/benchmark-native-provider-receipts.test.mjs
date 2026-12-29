@@ -62,3 +62,16 @@ test('premium tiers are rejected before inference; unexpected returned tier keep
  await assert.rejects(provider({model:'gpt-5.3-codex',service_tier:'priority'}),/SERVICE_TIER_DENIED/);assert.equal(calls,0);
  await assert.rejects(provider({model:'gpt-5.3-codex'}),/PROVIDER_TIER_UNCERTAIN/);assert.equal(calls,1);
 });
+test('an answer without a receipt names the code that the provider gave, and nothing else of it',async()=>{
+ const refused=async(body,type='text/event-stream')=>{
+  const provider=createResponsesProvider({apiKey:key,fetchImpl:async()=>new Response(body,{status:200,headers:{'content-type':type}})});
+  return provider({model:'test',stream:true}).then(()=>assert.fail('no receipt'),error=>{assert.equal(error.message,'GATEWAY_AUTHORITATIVE_RECEIPT_MISSING');return error.providerCode;});
+ };
+ const event=value=>'event: '+value.type+'\ndata: '+JSON.stringify(value)+'\n\n';
+ assert.equal(await refused(event({type:'response.failed',response:{id:'resp_1',status:'failed',error:{code:'server_error',message:'private text'}}})),'server_error');
+ assert.equal(await refused(event({type:'error',code:'rate_limit_exceeded',message:'private text'})),'rate_limit_exceeded');
+ assert.equal(await refused(event({type:'error',error:{type:'insufficient_quota',message:'private text'}})),'insufficient_quota');
+ assert.equal(await refused(JSON.stringify({status:'failed',error:{code:'server_error'}}),'application/json'),'server_error');
+ assert.equal(await refused(event({type:'error',code:'a sentence, not a code'})),null);
+ assert.equal(await refused('event: response.created\ndata: {}\n\n'),null);
+});

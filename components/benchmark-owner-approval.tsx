@@ -88,7 +88,7 @@ export function BenchmarkOwnerApproval(){
   {confirmation&&<p role='status' className='mt-3 text-emerald-300'>{confirmation}</p>}
   {refreshError&&<p role='status' className='mt-3 text-amber-200'>Status refresh: {refreshError}</p>}
   {error&&<p role='alert' className='mt-3 text-amber-200'>{error}</p>}
-  <button type='button' className='mt-3 block text-sm underline' onClick={()=>void refresh().catch(e=>setRefreshError(e.message))}>Refresh status</button>
+  <button type='button' className='mt-1 block min-h-11 text-sm underline' onClick={()=>void refresh().catch(e=>setRefreshError(e.message))}>Refresh status</button>
  </section>;
 }
 

@@ -752,6 +752,44 @@ export function recoveryRefs(workspace,taskId){
  return refs;
 }
 
+const approved=(context,path)=>context.allowedPaths.some(p=>path===p||p.endsWith('/')&&path.startsWith(p));
+function savedSource(git,workspace,context,commit,only=()=>true){
+ // Materialize raw Git blobs, never checkout/smudge/process filters or working
+ // tree encodings selected by unreviewed attributes. This also restores files
+ // in the completed implementation that the interrupted repair did not touch.
+ const paths=git('diff','--no-ext-diff','--no-renames','--name-only','-z',context.baseSha,commit).split('\0').filter(path=>path&&only(path));
+ if(paths.length>200)fail('recovery source count exceeds bounds');
+ let bytes=0;
+ return paths.map(path=>{
+  if(/[\x00-\x1f\x7f\\]/.test(path)||path.split('/').some(p=>!p||p==='.'||p==='..')||
+     !approved(context,path))fail('unsafe recovery source path');
+  const entry=git('ls-tree','-z',commit,'--',path).split('\t')[0];
+  if(!entry)return {path,content:null};
+  const [mode,type,blob]=entry.split(' ');
+  // A baseline file replaced by a directory must be removed before its new
+  // descendant blobs are written. Git does not otherwise track directories.
+  if(mode==='040000'&&type==='tree'&&sha(blob))return {path,content:null};
+  if(!['100644','100755'].includes(mode)||type!=='blob'||!sha(blob))fail('unsafe recovery source type');
+  const content=execFileSync('git',[...protectedGitConfig,'cat-file','blob',blob],{cwd:workspace,timeout:20000,maxBuffer:4*1024*1024,stdio:['ignore','pipe','pipe']});
+  bytes+=content.length;if(bytes>4*1024*1024)fail('recovery source bytes exceed bounds');
+  return {path,content,mode};
+ });
+}
+function writeSource(workspace,context,files){
+ const deleted=files.filter(file=>file.content===null).sort((a,b)=>b.path.length-a.path.length);
+ for(const file of deleted)materialize(workspace,file);
+ const directories=new Set();
+ for(const {path} of deleted){
+  const parts=path.split('/');parts.pop();
+  while(parts.length){const parent=parts.join('/');
+   if(context.allowedPaths.some(p=>p.endsWith('/')&&(parent+'/'===p||parent.startsWith(p))))directories.add(parent);
+   parts.pop();
+  }
+ }
+ for(const path of [...directories].sort((a,b)=>b.length-a.length))materialize(workspace,{path,directoryOnly:true});
+ for(const file of files.filter(file=>file.content!==null))materialize(workspace,file);
+}
+
 // Validate both complete trees in a private index before changing HEAD or files.
 // Read-only history/ref fetching is harmless on rejection. Only a fresh runner
 // with no source edits is eligible; never overwrite another recovery attempt.
@@ -796,43 +834,13 @@ export function prepareRecovery({workspace,tempRoot,toolsRoot,requestFile,contex
   }
  }catch{fail('checkpoint fails unchanged cumulative scope gates');}
  finally{rmSync(scratch,{recursive:true,force:true});}
- // Materialize raw Git blobs, never checkout/smudge/process filters or working
- // tree encodings selected by unreviewed attributes. This also restores files
- // in the completed implementation that the interrupted repair did not touch.
- const paths=git('diff','--no-ext-diff','--no-renames','--name-only','-z',context.baseSha,record.checkpointSha).split('\0').filter(Boolean);
- if(paths.length>200)fail('recovery source count exceeds bounds');
- let bytes=0;
- const files=paths.map(path=>{
-  if(/[\x00-\x1f\x7f\\]/.test(path)||path.split('/').some(p=>!p||p==='.'||p==='..')||
-     !context.allowedPaths.some(p=>path===p||p.endsWith('/')&&path.startsWith(p)))fail('unsafe recovery source path');
-  const entry=git('ls-tree','-z',record.checkpointSha,'--',path).split('\t')[0];
-  if(!entry)return {path,content:null};
-  const [mode,type,blob]=entry.split(' ');
-  // A baseline file replaced by a directory must be removed before its new
-  // descendant blobs are written. Git does not otherwise track directories.
-  if(mode==='040000'&&type==='tree'&&sha(blob))return {path,content:null};
-  if(!['100644','100755'].includes(mode)||type!=='blob'||!sha(blob))fail('unsafe recovery source type');
-  const content=execFileSync('git',[...protectedGitConfig,'cat-file','blob',blob],{cwd:workspace,timeout:20000,maxBuffer:4*1024*1024,stdio:['ignore','pipe','pipe']});
-  bytes+=content.length;if(bytes>4*1024*1024)fail('recovery source bytes exceed bounds');
-  return {path,content,mode};
- });
+ const files=savedSource(git,workspace,context,record.checkpointSha);
  return Object.freeze({record:structuredClone(record),restore(){
   // No provider session or Git commit is created. The trusted completed commit
   // remains HEAD; unfinished source stays unstaged and explicitly unverified.
   if(git('rev-parse','HEAD')!==context.baseSha||git('diff','--name-only')||git('diff','--cached','--name-only')||
      git('ls-files','--others','--exclude-standard','-z').split('\0').filter(p=>p&&p!=='AGENT_REQUEST.md').length)fail('runner changed after recovery validation');
-  const deleted=files.filter(file=>file.content===null).sort((a,b)=>b.path.length-a.path.length);
-  for(const file of deleted)materialize(workspace,file);
-  const directories=new Set();
-  for(const {path} of deleted){
-   const parts=path.split('/');parts.pop();
-   while(parts.length){const parent=parts.join('/');
-    if(context.allowedPaths.some(p=>p.endsWith('/')&&(parent+'/'===p||parent.startsWith(p))))directories.add(parent);
-    parts.pop();
-   }
-  }
-  for(const path of [...directories].sort((a,b)=>b.length-a.length))materialize(workspace,{path,directoryOnly:true});
-  for(const file of files.filter(file=>file.content!==null))materialize(workspace,file);
+  writeSource(workspace,context,files);
   // Index-only read-tree and compare-and-swap HEAD preserve candidate ancestry
   // without executing any checkout helpers. WIP is never promoted to HEAD.
   git('read-tree',record.completedCheckpointSha);
@@ -840,4 +848,16 @@ export function prepareRecovery({workspace,tempRoot,toolsRoot,requestFile,contex
   return {verification:'unverified',phase:record.phase,checkpointSha:record.checkpointSha,completedCheckpointSha:record.completedCheckpointSha,
    reviewFindings:record.reviewFindings,checkpointEvidence:structuredClone(record.lastCompleted),lastCompleted:structuredClone(completedEvidence)};
  }});
+}
+
+// A new attempt of a project continues the source its previous attempt saved: the files within the approved paths are
+// written into the clean baseline, unstaged and unverified, before the first worker starts. False when there are none.
+export function continueEarlierAttempt({workspace,context,commit}){
+ const git=gitAt(workspace);
+ if(!sha(commit))fail('invalid earlier attempt');
+ if(git('rev-parse','HEAD')!==context.baseSha||git('diff','--name-only')||git('diff','--cached','--name-only')||
+    git('ls-files','--others','--exclude-standard','-z').split('\0').filter(p=>p&&p!=='AGENT_REQUEST.md').length)fail('an earlier attempt requires a clean original runner baseline');
+ const files=savedSource(git,workspace,context,commit,path=>approved(context,path));
+ writeSource(workspace,context,files);
+ return files.length>0;
 }

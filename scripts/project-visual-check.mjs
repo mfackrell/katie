@@ -67,7 +67,8 @@ async function auditPage({mobile,expectedWidth,pixels}){
    const inner=element.getBoundingClientRect(),outer=opaque.getBoundingClientRect();
    return{color,complex:!(inner.left>=outer.left-.5&&inner.top>=outer.top-.5&&inner.right<=outer.right+.5&&inner.bottom<=outer.bottom+.5)};
   };
-  const shown=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return s.display!=='none'&&s.visibility!=='hidden'&&s.visibility!=='collapse'&&r.width>0&&r.height>0;};
+  // checkVisibility: what a closed <details> holds keeps its box, but nobody sees or presses it.
+  const shown=e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return e.checkVisibility()&&s.display!=='none'&&s.visibility!=='hidden'&&s.visibility!=='collapse'&&r.width>0&&r.height>0;};
   const identify=e=>e.id?'#'+e.id:(e.tagName.toLowerCase()+' '+(e.getAttribute('aria-label')||e.textContent||'').trim().slice(0,70));
   const hasPaint=e=>{const s=getComputedStyle(e);if(rgba(s.backgroundColor)[3]>.05||s.backgroundImage!=='none'||s.boxShadow!=='none')return true;return ['Top','Right','Bottom','Left'].some(side=>parseFloat(s['border'+side+'Width'])>=1&&rgba(s['border'+side+'Color'])[3]>.05&&!['none','hidden'].includes(s['border'+side+'Style']));};
   // Unambiguous by computed style alone: an opaque plain fill, or a full plain

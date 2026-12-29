@@ -809,9 +809,14 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   repairs in a row after which a candidate that passes the verifier is rejected
   again end the run as `no_progress`, unless other screenshots fail than before.
 - **A new attempt goes on with the work of the one before it.** Its commit is
-  still the verified baseline, and its first worker is told which commit of its
-  checkout holds what the previous attempt of the project saved
-  (`earlierAttempt` in `native-development-host.mjs`).
+  still the verified baseline. Before its first worker starts, the host puts the
+  files that the previous attempt of the project saved into the checkout
+  (`continueEarlierAttempt` in `native-wip-recovery.mjs`), so finished work is
+  corrected and never depends on a worker choosing to take it over.
+- **A deployed page is judged once it has loaded.** Silence of its network is
+  awaited for a few seconds and not required (`settleNetwork` in
+  `project-browser-engine.mjs`): a live page may keep asking its server. What a
+  closed `<details>` holds is not judged.
 - The verifier describes every stage in `detail` (why it failed, was skipped or
   stayed inconclusive) and lists in `failures` what failed in it, up to 40
   entries: each type error, each failed test with its error and its place, each
@@ -866,7 +871,8 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
     (nothing was generated) is sent again after `pauses`, while its grant is live.
     After a 5xx or an answer that broke off it is not, because its usage is unknown:
     it keeps its reservation, and after the same pauses the round goes on with a new
-    request, which has a reservation and a place in the round of its own. The free
+    request, which has a reservation and a place in the round of its own. The run's
+    log names the provider's code for such an answer where it gave one. The free
     count of a request is asked again after any failure of the moment.
   - *A command output reaches it.* 40,000 bytes instead of the SDK's 10,000 for
     an unknown model. When the conversation of a writing phase reaches
