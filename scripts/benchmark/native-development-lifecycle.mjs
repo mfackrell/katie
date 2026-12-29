@@ -63,11 +63,8 @@ export async function executeNativeDevelopmentLifecycle({recovery,runPhase,commi
  if(retried){seen=[];stagnant=0;previousFailure=null;}
  if(nextAction&&!['implementation','verification','review','final-review','repair','complete'].includes(nextAction))throw Error('NATIVE_RECOVERY_ACTION_INVALID');
  if(nextAction&&saved.adaptiveRepair.candidateHead!==candidateHead)throw Error('NATIVE_RECOVERY_CANDIDATE_MISMATCH');
- // `verifyFirst` (the rule for every run under a delivery plan): deterministic verification
- // decides first, so a candidate that fails it is repaired without a paid review, and a
- // restored candidate is verified again before anything paid. A run under the earlier
- // forecast rules passes false and keeps their order, in which every verified candidate is
- // reviewed and every repair follows a review of its candidate.
+ // Deterministic verification decides first, so a candidate that fails it is repaired without a paid review, and a
+ // restored candidate is verified again before anything paid.
  if(nextAction&&(nextAction==='complete'||nextAction==='repair'&&saved.verification?.passed===true)&&decision?.reviewedHeadSha!==candidateHead)throw Error('NATIVE_REVIEW_CANDIDATE_MISMATCH');
  let reviewRepair=saved.reviewRepair??null,pendingRepair=saved.adaptiveRepair?.pendingRepair??null;
  // Plan rounds are counted across runs: the counters live in the checkpoint record.
@@ -154,8 +151,9 @@ export async function executeNativeDevelopmentLifecycle({recovery,runPhase,commi
  if(!nextAction)nextAction=!['repair','review','final-review'].includes(recovery?.phase)?'implementation':saved.verification?.pending?'verification':recovery.phase;
  if(pendingRepair?.iteration===iteration&&['repair','complete'].includes(nextAction)){await finishRepairReview();publish();}
  // Resuming from a checkpoint: stored verification may come from an older verifier, so the
- // restored candidate is verified again, without any model call, before anything paid.
- if(recovery&&['review','final-review','repair','complete'].includes(nextAction)){
+ // restored candidate is verified again, without any model call, before anything paid. Not where the checkout already
+ // holds an unfinished repair of it: that is neither the candidate nor a new one, so the repair is finished first.
+ if(recovery&&!(nextAction==='repair'&&recovery.unfinishedSource)&&['review','final-review','repair','complete'].includes(nextAction)){
   verification=await verify(candidateHead);retainVerification();
   if(!verification.passed)nextAction='repair';
   publish();

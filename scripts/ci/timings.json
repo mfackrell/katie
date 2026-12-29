@@ -325,7 +325,6 @@
   "tests/owner-wait-stall-clock-postgres.test.mjs": 2030,
   "tests/package-completion-parser.test.mjs": 47,
   "tests/parallel-three-judge-routing.test.mjs": 347,
-  "tests/paused-window-renewal.test.mjs": 1833,
   "tests/paused-workflow-recovery.test.ts": 37,
   "tests/pdf-current-upload-set.test.mjs": 1039,
   "tests/pdf-final-page-scope.test.mjs": 514,

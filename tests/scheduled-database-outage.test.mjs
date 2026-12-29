@@ -130,9 +130,6 @@ test('Auth outages deny access as temporary errors, preserving the owner session
   if(!status)throw Error('transport timeout');
   return status===200?Response.json({id:'owner',is_anonymous:false}):new Response(null,{status});
  });
- for(const bad of ['incorrect-machine','a..b']){
-  assert.equal((await middleware(request('/api/version?mission79_verify=wrong','GET',bad))).status,401);
- }
  assert.equal((await middleware(request('/api/chats','GET',process.env.CRON_SECRET))).status,401);
  assert.equal(calls,0);
  for(const [code,expected] of [[0,503],[522,503],[429,503],[401,401],[403,401],[200,204]]){

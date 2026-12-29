@@ -596,7 +596,7 @@ try{
  // without progress retried. Runs outside a delivery plan keep the earlier rule.
  const freshRecoveryAuthority=Boolean(recovery&&typeof priorVisualRecovery?.record?.approvalId==='string'&&
   typeof proof.approvalId==='string'&&priorVisualRecovery.record.approvalId!==proof.approvalId);
- const lifecycle=await executeNativeDevelopmentLifecycle({recovery,runPhase:safelyRunPhase,bounds:deliveryBounds,deadline:runDeadline,verifyFirst:true,freshAuthority:freshRecoveryAuthority,observations:capacityObservations,commitCandidate,verifyCandidate:head=>verifyCandidate(head),
+ const lifecycle=await executeNativeDevelopmentLifecycle({recovery,runPhase:safelyRunPhase,bounds:deliveryBounds,deadline:runDeadline,freshAuthority:freshRecoveryAuthority,observations:capacityObservations,commitCandidate,verifyCandidate:head=>verifyCandidate(head),
   completeVerification:head=>verifyCandidate(head,'suite'),
   testChanges:head=>testChangesOf((...args)=>git(...args),wipContext.baseSha,head),
   candidateIdentity:()=>git('rev-parse','HEAD^{tree}'),

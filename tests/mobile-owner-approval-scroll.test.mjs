@@ -14,10 +14,7 @@ test("mobile approvals share a collapsed, height-bounded, touch-scrollable tray"
     assert.ok(block.includes(css), "missing mobile approval scroll contract: " + css);
   }
   for (const component of [
-    "Task4aContinuationOwnerApproval",
-    "Task4aSavedSpecificationRecovery",
-    "Task4aSuccessorOwnerApproval",
-    "Task4aNativeRecoveryApproval",
+    "ProjectOrganizationApproval",
     "DeveloperResourceCard",
     "ProjectApprovalCard",
   ]) {
@@ -29,7 +26,7 @@ test("native lifecycle approvals are outside the clipped tray and refresh projec
   const tray = panel.lastIndexOf("<details",sectionStart);
   const mount = panel.indexOf("<LifecycleOwnerApproval ");
   assert.ok(mount > 0 && mount < tray);
-  assert.match(panel.slice(mount,mount+180),/onCommitted=\{\(\)=>setGameTrialRefresh/);
+  assert.match(panel.slice(mount,mount+180),/onCommitted=\{\(\)=>setApprovalRefresh/);
 });
 
 test("the separate conversation scroll region and composer are preserved", () => {

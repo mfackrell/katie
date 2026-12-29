@@ -80,8 +80,8 @@ test('destroyed runner restores two edits, a new directory/file and deletion; re
   phases.push(phase);if(phase==='repair'){assert.equal(findings,f.record.reviewFindings);f.file('app/pilot/a.mjs','corrected a');return;}
   assert.equal(phase,'final-review');return {phase,reviewedHeadSha:binding?.candidateHead,verdict:'pass',findings:'independently verified synthetic source'};
  },commitCandidate:()=>{f.git('add','app/pilot');f.git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','synthetic repair');return f.git('rev-parse','HEAD');},verifyCandidate:async head=>{verified.push(head);return {passed:true,detail:'synthetic deterministic/build/browser assertions'};}});
- // Changed deliberately: the restored candidate is verified again first (no model call), then the repaired one.
- assert.deepEqual(phases,['repair','final-review']);assert.equal(verified.length,2);assert.equal(verified[1],result.candidateHead);assert.equal(result.review.verdict,'changes_requested');assert.equal(result.repairPerformed,true);
+ // The checkout holds the unfinished repair, not the restored candidate, so only the repaired candidate is verified.
+ assert.equal(recovery.unfinishedSource,true);assert.deepEqual(phases,['repair','final-review']);assert.deepEqual(verified,[result.candidateHead]);assert.equal(result.review.verdict,'changes_requested');assert.equal(result.repairPerformed,true);
  assert.equal(JSON.stringify(f.rows),history,'no calls/tokens/reservations/receipts or historical authorization changed');
  assert.equal(f.git('ls-remote','--refs','origin',f.record.ref).split(/\s/)[0],f.record.checkpointSha);
 });

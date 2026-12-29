@@ -553,6 +553,7 @@ export function prepareRecovery({workspace,tempRoot,toolsRoot,requestFile,contex
   git('read-tree',record.completedCheckpointSha);
   git('update-ref','HEAD',record.completedCheckpointSha,context.baseSha);
   return {verification:'unverified',phase:record.phase,checkpointSha:record.checkpointSha,completedCheckpointSha:record.completedCheckpointSha,
+   unfinishedSource:record.sourceTreeSha!==git('rev-parse',record.completedCheckpointSha+'^{tree}'),
    reviewFindings:record.reviewFindings,checkpointEvidence:structuredClone(record.lastCompleted),lastCompleted:structuredClone(completedEvidence)};
  }});
 }

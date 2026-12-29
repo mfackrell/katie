@@ -124,6 +124,7 @@ export async function qualifyLifecycleContinuation(db,ids,fixture,amendment,opti
  }finally{
   if(host)host.kill('SIGKILL');await new Promise(r=>server.close(r));
   if(process.env.RUNNER_TEMP){const output=join(process.env.RUNNER_TEMP,'ordinary-lifecycle-qualification');mkdirSync(output,{recursive:true});writeFileSync(join(output,'host.log'),log);for(const name of['continuation-report.json','native-metered-review.json','native-metered-review.json.diagnostics.json','qualification-browser-acceptance.json','qualification-verifier-tail.json'])if(existsSync(join(runtime,name)))cpSync(join(runtime,name),join(output,name));}
-  if(!options.keepRoot)rmSync(root,{recursive:true,force:true});
+  // A git process of the stopped host may still be writing into its checkout.
+  if(!options.keepRoot)rmSync(root,{recursive:true,force:true,maxRetries:20,retryDelay:250});
  }
 }

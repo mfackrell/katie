@@ -142,7 +142,7 @@ async function lifecycleRun(f,{worker=()=>{},live=true,deadline=null,...options}
  Object.assign(context,{lifecycle:executeNativeDevelopmentLifecycle,bounds,deadline,worker,nativeStopError,phaseLive:live,
   commitCandidate:async()=>assert.fail('no candidate is committed'),verifyCandidate:async()=>assert.fail('nothing is verified')});
  await vm.runInNewContext('(async()=>{\n'+snapshotOf+'\n'+functions+'\nconst onCompleted='+completed+';\ntry{\n'+
-  ' await lifecycle({recovery,bounds,deadline,verifyFirst:true,qualifiedLifecycle:true,observations:[],commitCandidate,verifyCandidate,onCompleted,\n'+
+  ' await lifecycle({recovery,bounds,deadline,observations:[],commitCandidate,verifyCandidate,onCompleted,\n'+
   '  runPhase:async(phase,findings=\'\',options={})=>{\n   phases.push({phase,budget:options.budget??null});\n'+authorityEnded+'\n'+
   '   activeWipPhase={phase,reviewFindings:findings};await worker(phase);preserveWip();\n'+
   '   throw Error(\'NATIVE_HOST_DENIED: native \'+phase+\' failed; evidence retained\');\n  }});\n'+
@@ -196,7 +196,7 @@ async function scriptedRun(f,{script,end=null,...options}){
    if(reached('verification'))throw Error('NATIVE_HOST_DENIED: deterministic verification interrupted');
    const passed=of(script.verified);return {passed,detail:passed?'all stages passed':'candidate '+work.candidate()+' failed a stage'};}});
  await vm.runInNewContext('(async()=>{\n'+snapshotOf+'\n'+functions+'\nconst onCompleted='+completed+';\ntry{\n'+
-  ' finished=await lifecycle({recovery,bounds,deadline,candidateIdentity,verifyFirst:true,qualifiedLifecycle:true,observations:[],commitCandidate,verifyCandidate,onCompleted,\n'+
+  ' finished=await lifecycle({recovery,bounds,deadline,candidateIdentity,observations:[],commitCandidate,verifyCandidate,onCompleted,\n'+
   '  runPhase:async(phase,findings=\'\')=>{\n   const reviewing=[\'review\',\'final-review\'].includes(phase);\n'+
   phaseArmed+'\n   const {fails,decision}=worker(phase);preserveWip();\n   if(fails)throw Error(\'NATIVE_HOST_DENIED: native \'+phase+\' failed; evidence retained\');\n'+
   '   lastCompleted={...lastCompleted,phase};return decision??null;\n  }});\n'+
@@ -355,7 +355,7 @@ test('a successor restored into an unfinished repair keeps that position, its fi
 
 test('before the implementation produced a candidate the lifecycle publishes only the round count of the plan',async()=>{
  const published=[],sha='a'.repeat(40);
- const stopped=recovery=>executeNativeDevelopmentLifecycle({recovery,bounds,verifyFirst:true,qualifiedLifecycle:true,
+ const stopped=recovery=>executeNativeDevelopmentLifecycle({recovery,bounds,
   runPhase:async phase=>{throw Error('NATIVE_HOST_DENIED: native '+phase+' failed; evidence retained');},commitCandidate:async()=>assert.fail('no candidate'),verifyCandidate:async()=>assert.fail('no verification'),
   onCompleted:evidence=>{published.push(JSON.parse(JSON.stringify(evidence)));}});
  const at=completed=>({phase:'implementation',completedCheckpointSha:sha,lastCompleted:{checkpointSha:sha,nativeRounds:completed}});
@@ -368,7 +368,7 @@ test('before the implementation produced a candidate the lifecycle publishes onl
  await assert.rejects(stopped(at(rounds(1,1))),error=>error.nativeStop?.kind==='plan_exhausted'&&error.nativeStop.phase==='implementation');
  assert.deepEqual(published.splice(0),[{nativeRounds:rounds(1,1)}]);
  // Once a candidate exists the complete state is published as before.
- await assert.rejects(executeNativeDevelopmentLifecycle({recovery:null,bounds,verifyFirst:true,qualifiedLifecycle:true,runPhase:async()=>null,commitCandidate:async()=>sha,
+ await assert.rejects(executeNativeDevelopmentLifecycle({recovery:null,bounds,runPhase:async()=>null,commitCandidate:async()=>sha,
   verifyCandidate:async()=>{throw Error('stopped after the candidate');},onCompleted:evidence=>{published.push(JSON.parse(JSON.stringify(evidence)));}}),/stopped after the candidate/);
  assert.deepEqual(published[0],{nativeRounds:rounds(1,0)});
  assert.deepEqual({phase:published[1].phase,nextAction:published[1].adaptiveRepair.nextAction,candidateHead:published[1].adaptiveRepair.candidateHead,head:published[1].verification.head,pending:published[1].verification.pending,nativeRounds:published[1].nativeRounds},

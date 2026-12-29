@@ -38,8 +38,8 @@ const same = (actual, expected, what) => { assert.equal(JSON.stringify(actual), 
 test('the shared builders compose every start exactly as it was composed before', async () => {
   for (const p of every()) {
     const label = `${p.profile} ${p.organization_version} ${p.milestone_index} ${p.verified_sha}`;
-    for (const trial of [false, true]) assert.equal(await capacity.projectSource(p, trial), frozen.frozenSource(p, organization, trial), label);
-    const source = frozen.frozenSource(p, organization, false);
+    assert.equal(await capacity.projectSource(p), frozen.frozenSource(p, organization), label);
+    const source = frozen.frozenSource(p, organization);
     for (const prior of [null, {id: 'predecessor'}]) {
       assert.equal(capacity.researchObjective(p, source, Boolean(prior)), frozen.frozenResearch(p, source, prior), label);
       assert.equal(capacity.specificationObjective(p, source, Boolean(prior)), frozen.frozenSpecification(p, source, prior), label);
@@ -78,8 +78,7 @@ test('one marker builder keeps the field order of both dispatches', () => {
   const models = {codingModel: 'coder', reviewModel: 'reviewer'}, one = {codingModel: 'gpt', reviewModel: 'gpt'};
   for (const p of every()) for (const packagePaths of [null, ['app/pilot/page.tsx']]) {
     const binding = {scopeHash: HASH, ...capacity.developmentBinding(p, packagePaths)};
-    for (const [extra, given] of [[{}, {}], [{benchmarkContractHash: HASH}, {benchmarkContractHash: HASH}], [{providerExecution: true}, {providerDeadline: '2026-12-31'}]])
-      assert.equal(JSON.stringify(capacity.projectMarkerContext(binding, models, extra)), frozen.frozenDispatchMarker(binding, models, given));
+    assert.equal(JSON.stringify(capacity.projectMarkerContext(binding, models)), frozen.frozenDispatchMarker(binding, models));
     assert.equal(JSON.stringify(capacity.projectMarkerContext(binding, one)), frozen.frozenNativeMarker(binding, {model: 'gpt'}));
   }
 });
@@ -214,7 +213,7 @@ test('the final assessment of a plan is measured with one check for each final s
     const checks = p.spec.finalContract.scenarios.map(s => ({name: s.name, passed: true, detail: 'x'.repeat(100)})), size = sizes(await capacity.planCapacity(measuring({}, p), p, p.spec));
     // The preview of every project stands in the evidence only.
     const verified = {...p, preview: {receipt: 'x'.repeat(3200), checks}};
-    assert.equal(size['assessment.objective'], [...frozen.frozenAssessment(p, frozen.frozenSource(p, organization, false))].length, profile);
+    assert.equal(size['assessment.objective'], [...frozen.frozenAssessment(p, frozen.frozenSource(p, organization))].length, profile);
     assert.deepEqual(sizes(await capacity.planCapacity(measuring({}, verified), verified, p.spec)), size, profile);
     const fixed = {gameRules: p.spec.game?.rules ?? null, approvedFinalContract: p.spec.finalContract, preview: {checks}, approvedScopeHash: 'x'.repeat(64)};
     assert.equal(size['assessment.evidence'], [...jsonbText(fixed)].length + 5000 + 500, profile);
@@ -253,9 +252,9 @@ test('a plan that is admitted at its limit can be assessed and reported, however
       const both = {...evidence, finalIntegratedEvidence: {...evidence.finalIntegratedEvidence, verification: {...verification, projectAcceptance: acceptance, changedFiles: []}}}, once = jsonbTextSize(both) > 29000;
       assert.deepEqual(verification.projectAcceptance, once ? {...acceptance, checks: `All ${scenarios} checks of approvedFinalContract passed on the pull request. preview.browserAcceptance.checks names each of them as it passed again on the deployed page; the list of the pull request stays saved with its task.`} : acceptance, label);
       if (once) {
-        // Not for a check that failed or is another one, and not for a receipt that the database compares.
-        const whole = {...outcome.verification, reviewSettlement: {receiptId: randomUUID()}}, other = {...acceptance, checks: checks.with(1, {...checks[1], name: checks[1].name.replace('Check', 'Other')})}, failed = {...finished, preview: {...finished.preview, browserAcceptance: {...finished.preview.browserAcceptance, checks: checks.with(1, {...checks[1], passed: false})}}};
-        for (const [saved, verified] of [[finished, whole], [finished, {...outcome.verification, projectAcceptance: other}], [failed, outcome.verification]])
+        // Not for a check that failed or is another one.
+        const other = {...acceptance, checks: checks.with(1, {...checks[1], name: checks[1].name.replace('Check', 'Other')})}, failed = {...finished, preview: {...finished.preview, browserAcceptance: {...finished.preview.browserAcceptance, checks: checks.with(1, {...checks[1], passed: false})}}};
+        for (const [saved, verified] of [[finished, {...outcome.verification, projectAcceptance: other}], [failed, outcome.verification]])
           assert.throws(() => projectAssessmentEvidence(saved, history, {...outcome, verification: verified}), /exceed the pre-approved assessment envelope/, label);
       }
       const requested = await assessmentRequestEvidence(evidence, p.id, async () => [{kind: 'development', binding: {projectId: p.id, scopeHash: HASH, contractHash}, outcome}]);
@@ -355,11 +354,9 @@ test('a size that is not known is never a result', async () => {
       await assert.rejects(call(load(db), db), unavailable, `${name}: ${failure}`);
     }
     if (name === 'measureStart') continue;
-    // The strategy of the project or the kind of its trial cannot be read.
+    // The strategy of the project cannot be read.
     const fine = answering(row => ({data: row, error: null}));
     await assert.rejects(call(load(fine, async () => { throw Error('Project management direction unavailable'); }), fine), unavailable, `${name}: strategy`);
-    const unknown = {...fine, rpc: async (called, args) => called === 'project_provider_mode' ? {data: null, error: {message: 'timeout'}} : fine.rpc(called, args)};
-    await assert.rejects(call(load(unknown), unknown), unavailable, `${name}: trial`);
     await call(load(fine), fine);
   }
   for (const read of [async () => ({data: null, error: null}), async () => ({data: null, error: {message: 'timeout'}}), async () => ({data: p, error: {message: 'timeout'}}), async () => { throw Error('fetch failed'); }]) {
@@ -373,15 +370,6 @@ test('a size that is not known is never a result', async () => {
   assert.equal(message, 'Start capacity could not be measured: Could not find the function public.project_start_measure', 'the reason of the database is readable');
   const long = await capacity.measureStart(answering(() => ({data: null, error: {message: 'm'.repeat(5000)}})), p, 'development', '', {}).catch(error => error.message);
   assert.equal(long, 'Start capacity could not be measured: ' + 'm'.repeat(400), 'and leaves room for what a caller adds');
-});
-
-test('the boundary of a provider trial is part of the measured text, and only an organization project is asked for it', async () => {
-  for (const [organization_version, trial, grows] of [[1, true, true], [1, false, false], [0, true, false]]) {
-    const p = project({organization_version}), asked = [], db = measuring({rpc: async name => { asked.push(name); return {data: trial, error: null}; }}, p);
-    const measured = sizes(await capacity.planCapacity(db, p, p.spec)), plain = sizes(await capacity.planCapacity(measuring({rpc: async () => ({data: false, error: null})}, p), p, p.spec));
-    assert.equal(measured['development.objective'] - plain['development.objective'], grows ? frozen.frozenSource(p, organization, true).length - frozen.frozenSource(p, organization, false).length : 0);
-    assert.deepEqual(asked, organization_version ? ['project_provider_mode'] : []);
-  }
 });
 
 // ---------------------------------------------------------------------------
@@ -501,7 +489,7 @@ test('a proposed package is measured with its own section, instruction and paths
   for (const profile of ['software', 'game']) {
     const p = project({profile, organization_version: 1, milestone_index: 1, spec: profile === 'game' ? gamePlan() : softwarePlan()}), calls = [], proposal = command(p), db = measuring({rpc: async () => ({data: false, error: null})}, p, {calls});
     const {proposed, without} = await capacity.packageStartCapacity(db, p, proposal), at = {...p, milestone_index: 0};
-    const start = capacity.developmentStart(at, frozen.frozenSource(p, organization, false), 'x'.repeat(600)), goal = startGoal(start.objective, packageContract(p.spec, proposal), 0);
+    const start = capacity.developmentStart(at, frozen.frozenSource(p, organization), 'x'.repeat(600)), goal = startGoal(start.objective, packageContract(p.spec, proposal), 0);
     assert.deepEqual(calls, [{p_project: p.id, p_kind: 'development', p_objective: start.objective, p_evidence: start.evidence ?? {}, p_command: proposal, p_milestone: null}], 'one measurement, of the milestone of the package');
     assert.deepEqual([proposed, without].map(c => [c.fits, c.checks.map(x => x.name).join()]), [[true, NAMES.slice(0, 4).join()], [true, NAMES.slice(0, 4).join()]]);
     assert.deepEqual([sizes(proposed)['development.objective'], sizes(without)['development.objective']], [[...goal].length, [...start.objective].length]);
@@ -585,7 +573,7 @@ test('no text for the writer reads as a limit of words or as a request for an au
   const {measureDeliverable} = modules()('@/lib/missions/review-length');
   assert.notEqual(measureDeliverable('Write a report in at most 700 words.', 'x').wordLimit, null, 'the reader of word limits works');
   for (const p of every()) {
-    const objective = capacity.specificationObjective(p, frozen.frozenSource(p, organization, false), false) + capacity.startCapacityStatement(p.profile);
+    const objective = capacity.specificationObjective(p, frozen.frozenSource(p, organization), false) + capacity.startCapacityStatement(p.profile);
     assert.equal(measureDeliverable(objective, 'x').wordLimit, null);
     assert.doesNotMatch(capacity.startCapacityStatement(p.profile), /audit|words/i);
   }

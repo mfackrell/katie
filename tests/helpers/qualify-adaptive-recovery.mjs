@@ -34,10 +34,14 @@ export async function qualifyAdaptiveRecovery(db,rival,ids,authority){
  const provider=async(body,path)=>{
   if(path.endsWith('/input_tokens'))return {type:'application/json',body:JSON.stringify({object:'response.input_tokens',input_tokens:3})};
   // A repair goes on in the session that wrote the code, so only what was said last names the phase.
-  const turn=body.input.slice(Math.max(0,body.input.findLastIndex(i=>i.role==='user'))),text=JSON.stringify(turn),phase=text.includes('prior findings remain')?'final-review':text.includes('Fix only the independent reviewer')||text.includes('The platform has committed your work and checked it.')?'repair':text.includes('fresh independent reviewer')?'review':'implementation';
+  const turn=body.input.slice(Math.max(0,body.input.findLastIndex(i=>i.role==='user'))),text=JSON.stringify(turn),phase=text.includes('prior findings remain')?'final-review':text.includes('Fix only the independent reviewer')||text.includes('The platform has committed your work and checked it.')||text.includes('Your turn ended without changing any file')?'repair':text.includes('fresh independent reviewer')?'review':'implementation';
   const result=turn.findLast(i=>i.type==='function_call_output');
   let item;
-  if(!result){
+  if(!result&&text.includes('Your turn ended without changing any file')){
+   // The restored repair was complete when its run was stopped, so its worker has nothing left to change.
+   assert.ok(run===132&&repair===2&&resumedRepair2&&pending===null);
+   item={id:'msg_'+(++requests),type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:'DONE. The restored repair is already complete.',annotations:[],logprobs:[]}]};
+  }else if(!result){
    assert.equal(pending,null,'No duplicate provider phase');
    let cmd;
    if(phase==='implementation'){
@@ -132,5 +136,5 @@ export async function qualifyAdaptiveRecovery(db,rival,ids,authority){
   for(const a of calls.approvals){assert.equal(a.developer_authority.limits.completionCalls,4);assert.equal(a.developer_authority.limits.developmentCalls,40);assert.equal(Number(a.max_tokens),180000);}
   report.finalLedger=calls;
   report.passed=true;console.log('TASK3B_MULTI_INTERRUPTION_PASS');
- }finally{if(report.passed)execFileSync('git',['--git-dir',remote,'bundle','create',join(output,'checkpoints.bundle'),'--all','^'+baseline]);writeFileSync(join(output,'report.json'),JSON.stringify(report,null,2));rmSync(root,{recursive:true,force:true});}
+ }finally{if(report.passed)execFileSync('git',['--git-dir',remote,'bundle','create',join(output,'checkpoints.bundle'),'--all','^'+baseline]);writeFileSync(join(output,'report.json'),JSON.stringify(report,null,2));rmSync(root,{recursive:true,force:true,maxRetries:20,retryDelay:250});}
 }

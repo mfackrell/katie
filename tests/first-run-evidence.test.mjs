@@ -25,7 +25,7 @@ function read({status='dispatching',attested={data:baseline,error:null},runs={da
  const client={git:{listMatchingRefs:async q=>{seen.refs.push(q.ref);return {data:refs};},getCommit:async q=>{seen.commits.push(q.commit_sha);if(commit instanceof Error)throw commit;return {data:commit};}}};
  const answer=vm.runInNewContext(code,{readTask:async()=>({id:'task',status,repository_full_name:'owner/repo',external:{}}),getDevelopmentProjectContext:async()=>ctx,getSupabaseAdminClient:()=>db,github:()=>client,
   nativeCapacityFunctionAbsent,databaseCode:impediments.databaseCode,LifecycleImpediment:impediments.LifecycleImpediment,RUN_EVIDENCE_PENDING:impediments.RUN_EVIDENCE_PENDING,recordedRefs,usableCompletedEvidence,unrecordedRunStart,...upkeep,
-  loadRecoveryDiagnostics:async()=>{seen.diagnostics++;return {record:null};},loadTask4aLinkedDiagnostics:async()=>{seen.diagnostics++;return {record:null};},task4aVerifierReader:async r=>r,checkpointEvidenceStore:()=>null})('task',...args);
+  loadRecoveryDiagnostics:async()=>{seen.diagnostics++;return {record:null};},checkpointEvidenceStore:()=>null})('task',...args);
  return answer.then(value=>({value:plain(value),seen}),error=>({error:error.message,seen}));
 }
 test('a task the database attests never ran is proved by its first-run baseline, before and after the decision',async()=>{
@@ -56,7 +56,6 @@ test('every other task keeps the checkpoint it always needed',async()=>{
  for(const attested of [{data:null,error:null},{data:null,error:{code:'PGRST202',message:'Could not find the function'}},{data:null,error:{message:'{"code":"42883","message":"function does not exist"}'}}]){
   const {error,seen}=await read({status:'blocked',attested});assert.equal(error,refused);assert.deepEqual([seen.asked,seen.diagnostics],[1,1]);
  }
- for(const [change,args] of [[{authorityKind:'benchmark-trial'},[]],[{},[undefined,{runId:1}]],[{},[undefined,undefined,true]]]){
-  const {error,seen}=await read({status:'blocked',...change},...args);assert.equal(error,refused);assert.deepEqual([seen.asked,seen.diagnostics],[0,1]);
- }
+ const other=await read({status:'blocked',authorityKind:'benchmark-trial'});assert.equal(other.error,refused);assert.deepEqual([other.seen.asked,other.seen.diagnostics],[0,1]);
+
 });

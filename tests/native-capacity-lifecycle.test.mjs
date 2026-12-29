@@ -49,6 +49,17 @@ test('the host retries a recorded stop without progress only under another appro
  assert.equal(retried.error,undefined);assert.deepEqual(retried.phases,['repair','final-review']);
  assert.deepEqual(retried.verifications,[false,true,true],'the last one is the complete suite, once');
 });
+test('an interrupted repair is finished before anything is verified again',async()=>{
+ const head='a'.repeat(40),review={phase:'final-review',reviewedHeadSha:head,verdict:'changes_requested',findings:'The count is wrong'};
+ const interrupted=unfinishedSource=>({phase:'repair',completedCheckpointSha:head,unfinishedSource,lastCompleted:{phase:'review',verification:{head,passed:true},review,
+  adaptiveRepair:{version:2,iteration:0,seen:[],stagnant:0,failureSignature:null,nextAction:'repair',candidateHead:head,pendingRepair:null}}});
+ // The checkout holds half of the repair: a verification now would judge neither the old candidate nor a new one.
+ const resumed=await run({recovery:interrupted(true),testResults:[true]});
+ assert.equal(resumed.error,undefined);assert.deepEqual(resumed.phases,['repair','final-review']);assert.deepEqual(resumed.verifications,[true,true],'the new candidate, and the complete suite once');
+ // A checkout that is exactly the candidate is verified again first.
+ const clean=await run({recovery:interrupted(false),testResults:[true,true]});
+ assert.equal(clean.error,undefined);assert.deepEqual(clean.phases,['repair','final-review']);assert.deepEqual(clean.verifications,[true,true,true]);
+});
 test('a passed candidate receives one independent review; no unnecessary repair',async()=>{
  const r=await run();assert.deepEqual(r.phases,['implementation','final-review']);assert.equal(r.error,undefined);assert.ok(r.durable.some(s=>s.adaptiveRepair?.nextAction==='complete'&&s.review?.verdict==='pass'));
  for(const visual of [false,{passed:false},{headSha:'different-candidate'},{contractHash:'different-contract'}]){
