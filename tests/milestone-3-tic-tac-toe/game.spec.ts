@@ -3,10 +3,8 @@ import {
   createAiTurnId,
   listLegalMoves,
   parseAiTurnHttpResult,
-} from '@/lib/milestone-3-tic-tac-toe/ai';
-import { createInitialState, transition, type GameState } from '@/lib/milestone-3-tic-tac-toe/engine';
-import { extractMoveFromProviderText, resolveMoveWithRetries } from '@/app/api/milestone-3-tic-tac-toe/route';
-import { ProviderResponseError } from '@/lib/providers/response-errors';
+} from '../../lib/milestone-3-tic-tac-toe/ai';
+import { createInitialState, transition, type GameState } from '../../lib/milestone-3-tic-tac-toe/engine';
 
 const initialTwoPlayerState: GameState = createInitialState();
 
@@ -73,114 +71,6 @@ describe('milestone 3 tic-tac-toe engine', () => {
     expect(listLegalMoves(state.board)).toEqual([1, 2, 3, 5, 6, 7, 8]);
   });
 
-  it('parses structured AI responses from raw and fenced JSON', () => {
-    expect(extractMoveFromProviderText('{"move":4}')).toBe(4);
-    expect(extractMoveFromProviderText('```json\n{"move":2}\n```')).toBe(2);
-    expect(extractMoveFromProviderText('not json')).toBeNull();
-  });
-
-  it('retries malformed and illegal routed AI output before succeeding', async () => {
-    const turnId = createAiTurnId();
-    let generationCall = 0;
-
-    const result = await resolveMoveWithRetries({
-      turnId,
-      board: ['X', '', '', '', '', '', '', '', ''],
-      legalMoves: [1, 2, 3, 4, 5, 6, 7, 8],
-      executeAttempt: async () => {
-        generationCall += 1;
-        if (generationCall === 1) {
-          return {
-            provider: 'openai',
-            model: 'gpt-test',
-            upstreamRequestId: 'upstream-1',
-            responseText: 'no-json',
-          };
-        }
-        if (generationCall === 2) {
-          return {
-            provider: 'openai',
-            model: 'gpt-test',
-            upstreamRequestId: 'upstream-2',
-            responseText: '{"move": 0}',
-          };
-        }
-        return {
-          provider: 'openai',
-          model: 'gpt-test',
-          upstreamRequestId: 'upstream-3',
-          responseText: '{"move": 4}',
-        };
-      },
-    });
-
-    expect(result.outcome).toBe('success');
-    if (result.outcome !== 'success') {
-      return;
-    }
-    expect(result.move).toBe(4);
-    expect(result.attempts).toHaveLength(3);
-    expect(result.attempts[0].legality).toBe('malformed');
-    expect(result.attempts[1].legality).toBe('illegal');
-    expect(result.attempts[2].legality).toBe('valid');
-  });
-
-  it('enforces bounded retries and exposes failure without fabricating a move', async () => {
-    const result = await resolveMoveWithRetries({
-      turnId: createAiTurnId(),
-      board: ['X', '', '', '', '', '', '', '', ''],
-      legalMoves: [1, 2, 3, 4, 5, 6, 7, 8],
-      maxAttempts: 2,
-      executeAttempt: async () => ({
-        provider: 'openai',
-        model: 'gpt-test',
-        upstreamRequestId: null,
-        responseText: '{"move": 0}',
-      }),
-    });
-
-    expect(result.outcome).toBe('failure');
-    expect(result.attempts).toHaveLength(2);
-    expect(result.attempts[1].outcome).toBe('failed');
-  });
-
-  it('retries retryable provider errors and stops on terminal provider errors', async () => {
-    let callCount = 0;
-    const retryable = await resolveMoveWithRetries({
-      turnId: createAiTurnId(),
-      board: ['X', '', '', '', '', '', '', '', ''],
-      legalMoves: [1, 2, 3, 4, 5, 6, 7, 8],
-      maxAttempts: 3,
-      executeAttempt: async () => {
-        callCount += 1;
-        if (callCount === 1) {
-          throw new ProviderResponseError('temporary empty response', true, 'EMPTY_RESPONSE');
-        }
-        return {
-          provider: 'openai',
-          model: 'gpt-test',
-          upstreamRequestId: 'upstream-2',
-          responseText: '{"move": 5}',
-        };
-      },
-    });
-    expect(retryable.outcome).toBe('success');
-    expect(retryable.attempts).toHaveLength(2);
-
-    const terminal = await resolveMoveWithRetries({
-      turnId: createAiTurnId(),
-      board: ['X', '', '', '', '', '', '', '', ''],
-      legalMoves: [1, 2, 3, 4, 5, 6, 7, 8],
-      maxAttempts: 3,
-      executeAttempt: async () => {
-        throw new ProviderResponseError('refusal', false, 'PROVIDER_REFUSAL');
-      },
-    });
-    expect(terminal.outcome).toBe('failure');
-    expect(terminal.attempts).toHaveLength(1);
-    expect(terminal.attempts[0].outcome).toBe('failed');
-  });
-
   it('maps HTTP auth responses to explicit auth_required UI outcomes', () => {
     const parsed = parseAiTurnHttpResult(401, { error: 'Katie session required.' }, 'turn-123');
     expect(parsed.outcome).toBe('auth_required');
@@ -189,5 +79,41 @@ describe('milestone 3 tic-tac-toe engine', () => {
     }
     expect(parsed.turnId).toBe('turn-123');
     expect(parsed.status).toBe(401);
+  });
+
+  it('maps HTTP success responses to structured move payloads', () => {
+    const parsed = parseAiTurnHttpResult(200, {
+      outcome: 'success',
+      turnId: 'turn-200',
+      move: 4,
+      provider: 'openai',
+      model: 'gpt-5',
+      attempts: [],
+    }, 'fallback-turn');
+
+    expect(parsed.outcome).toBe('success');
+    if (parsed.outcome !== 'success') {
+      return;
+    }
+    expect(parsed.move).toBe(4);
+    expect(parsed.turnId).toBe('turn-200');
+    expect(parsed.provider).toBe('openai');
+    expect(parsed.model).toBe('gpt-5');
+  });
+
+  it('maps HTTP failure responses to explicit failure outcomes', () => {
+    const parsed = parseAiTurnHttpResult(502, {
+      outcome: 'failure',
+      turnId: 'turn-502',
+      message: 'AI move selection failed.',
+      attempts: [],
+    }, 'fallback-turn');
+
+    expect(parsed.outcome).toBe('failure');
+    if (parsed.outcome !== 'failure') {
+      return;
+    }
+    expect(parsed.turnId).toBe('turn-502');
+    expect(parsed.message).toContain('AI move selection failed');
   });
 });

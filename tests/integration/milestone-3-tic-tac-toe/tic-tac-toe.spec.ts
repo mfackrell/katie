@@ -5,6 +5,8 @@ const mocked = vi.hoisted(() => ({
   authenticateStandalonePrincipal: vi.fn(),
   getAvailableProviders: vi.fn(),
   chooseProvider: vi.fn(),
+  runWithOrchestratorAccounting: vi.fn(async <T>(task: () => Promise<T>) => task()),
+  assertProviderOutput: vi.fn(),
 }));
 
 vi.mock('@/lib/standalone-accounting/auth', () => ({
@@ -22,7 +24,31 @@ vi.mock('@/lib/router/master-router', () => ({
   chooseProvider: mocked.chooseProvider,
 }));
 
-import { POST } from '@/app/api/milestone-3-tic-tac-toe/route';
+vi.mock('@/lib/standalone-accounting/context', () => ({
+  runWithOrchestratorAccounting: mocked.runWithOrchestratorAccounting,
+}));
+
+vi.mock('@/lib/providers/response-errors', () => ({
+  assertProviderOutput: mocked.assertProviderOutput,
+  ProviderResponseError: class extends Error {
+    retryable: boolean;
+
+    constructor(message: string, retryable = false) {
+      super(message);
+      this.name = 'ProviderResponseError';
+      this.retryable = retryable;
+    }
+  },
+}));
+
+vi.mock('@/lib/milestone-3-tic-tac-toe/ai', () => ({
+  createAiTurnId: () => 'turn-generated',
+  listLegalMoves: (board: string[]) => board
+    .map((cell, index) => (cell === '' ? index : -1))
+    .filter((index) => index >= 0),
+}));
+
+import { POST } from '../../../app/api/milestone-3-tic-tac-toe/route';
 
 function createRequest(body: unknown): NextRequest {
   return new NextRequest('http://localhost/api/milestone-3-tic-tac-toe', {
@@ -38,6 +64,8 @@ function createRequest(body: unknown): NextRequest {
 describe('milestone 3 tic-tac-toe routed API route', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    mocked.runWithOrchestratorAccounting.mockImplementation(async <T>(task: () => Promise<T>) => task());
+    mocked.assertProviderOutput.mockImplementation(() => undefined);
     process.env.KATIE_OWNER_AUTH_USER_ID = '11111111-1111-4111-8111-111111111111';
   });
 
