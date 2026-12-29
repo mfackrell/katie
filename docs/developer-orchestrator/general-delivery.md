@@ -114,14 +114,8 @@ conversation is never covered.
   does not exist yet; the rule is the one coverage applies afterwards (created
   at or after the row was granted).
 - A provider trial's financial authority and scope approval are never standing
-  decisions; they keep the trial's own controls. Known limitation: a provider
-  trial (`project_provider_launch`) or a full-game benchmark project
-  (`benchmark_create_full_game_project`) started in a covered owner's
-  conversation is still created with the first terms above (for the project and
-  its Project Director, recorded as `project_standing_terms_applied`) before its
-  own controls are applied; this is latent while the single
-  `project_provider_execution` row and the unique benchmark bindings admit no
-  new trial or benchmark project.
+  decisions; they keep the trial's own controls. No new trial or benchmark
+  project can be created: the functions that did are retired.
 - A scope without a repository, an exact baseline or a deadline still ahead
   waits for the owner as before, and questions about the requirements
   (`awaiting_input`) stay with the owner.
