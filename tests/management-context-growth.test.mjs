@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {modules} from './helpers/load-project-modules.mjs';
+import {restore} from './helpers/restore-management-context.mjs';
 
 const {buildManagementDecisionContext,managementScope,selectManagementEvidenceIds}=
  modules()('@/lib/projects/management-context');
@@ -78,114 +79,32 @@ function fixture(){
   exceptions,bindings,statuses,evidence,plans,dependencies:[],scopeGrants:[],
   workerContracts:[],workPackages:[],workPackageAttempts:[],work:[],decisions};
 }
-function restorePacked(c){
- const result=structuredClone(c),fields=c.exceptionFields,ids=c.exceptionNodeIds;
- // The final lossless dictionary tier may be needed only after further
- // history growth. Restore it before the existing positional-row decoder.
- if(Array.isArray(result.exceptionDetailFragments)){
-  result.exceptions=result.exceptions.map(row=>{
-   const r=[...row];
-   r[3]=result.exceptionReasonValues[r[3]];
-   r[5]=result.exceptionStatusValues[r[5]];
-   r[6]=result.exceptionDateValues[r[6][0]]+r[6][1];
-   if(Array.isArray(r[4])&&r[4][0]===null)
-    r[4]=r[4].slice(1).map(p=>typeof p==='number'?result.exceptionDetailFragments[p]:p).join('');
-   return r;
-  });
-  delete result.exceptionReasonValues;
-  delete result.exceptionStatusValues;
-  delete result.exceptionDateValues;
-  delete result.exceptionDetailFragments;
- }
- assert.deepEqual(fields,['id','origin_id','owner_id','reason','detail','status','created_at','resolution','extraFields']);
- assert(Array.isArray(ids)&&ids.length>0);
- result.exceptions=result.exceptions.map((row,i)=>{
-  const e={};
-  for(let j=0;j<row.length;j++){
-   if(j===8){Object.assign(e,row[j]);continue}
-   if(j===7&&row[j]===null)continue;
-   const k=fields[j];
-   if(j===1||j===2)e[k]=ids[row[j]];
-   else if(j===4&&Array.isArray(row[j])){
-    assert.equal(row[j].length,1);assert(row[j][0]<i);
-    e.detail=result.exceptions[row[j][0]][4];
-   }else e[k]=row[j];
-  }
-  return e;
- });
- const pointer=p=>p.slice(2).split('/').reduce((v,key)=>v[key.replace(/~1/g,'/').replace(/~0/g,'~')],c);
- for(const n of [result.principal,...result.organization]){
-  if(Array.isArray(n.management_contract?.objectives))
-   n.management_contract.objectives=n.management_contract.objectives.map(v=>v?.$ref?pointer(v.$ref):v);
-  if(n.management_contract?.acceptance?.$ref)n.management_contract.acceptance=pointer(n.management_contract.acceptance.$ref);
- }
- if(result.reporting.immediateSuperior?.objective?.$ref)
-  result.reporting.immediateSuperior.objective=pointer(result.reporting.immediateSuperior.objective.$ref);
- delete result.exceptionFields;delete result.exceptionNodeIds;delete result.contextReferencePolicy;delete result.contextReferencePaths;
- return result;
-}
-test('Mission85 recurring context overflow: lossless exception identity table preserves every open case',()=>{
- const x=fixture(),original=JSON.parse(buildManagementDecisionContext(x,200000));
- assert.ok(JSON.stringify(original).length>48000,'Reproduce existing capacity failure before final table representation');
- const packedText=buildManagementDecisionContext(x,48000);
- const packed=JSON.parse(packedText);
- assert.ok(Array.isArray(packed.exceptionFields),'Third-stage compaction is required');
- assert.equal(packed.exceptions.length,47);
- assert.equal(packed.evidence.length,original.evidence.length);
- assert.ok(packedText.length<=48000);
- assert.deepEqual(restorePacked(packed),original);
- assert.equal(packed.principal.objective,x.scopedNodes[1].objective);
- assert.equal(packed.project.approved_hash,x.project.approved_hash);
- console.log('MISSION85_EXCEPTION_TABLE_PASS '+JSON.stringify({rawChars:JSON.stringify(original).length,packedChars:packedText.length,exceptions:packed.exceptions.length,evidence:packed.evidence.length}));
-});
-test('Successive management growth preserves all identity, detail, status and assignment evidence until genuine capacity',()=>{
- const x=fixture();
- for(let wave=1;wave<=3;wave++){
-  for(let i=0;i<2;i++)x.exceptions.push({
-   id:uuid(2000+wave*2+i),origin_id:EXEC,owner_id:QA,status:'open',reason:'objective',
-   detail:'Unique QA review '+wave+'/'+i+': verify protected Preview identity and preserve acceptance evidence.',
-   created_at:'2026-11-24T'+String(wave).padStart(2,'0')+':00:00Z'
-  });
-  // Historic terminal assignments remain indexed without duplicating their full
-  // immutable results in each new management decision.
+// Open exceptions are never named by reference or summarized: a manager reads each of them, however many there are.
+test('open exceptions of a long project stay complete, each with its identity, detail and status',()=>{
+ const x=fixture(),LIMIT=96000;
+ for(let wave=1;wave<=40;wave++){
   for(let i=0;i<2;i++){
+   x.exceptions.push({id:uuid(2000+wave*2+i),origin_id:EXEC,owner_id:QA,status:'open',reason:'objective',
+    detail:i?'Unique QA review '+wave+': verify protected Preview identity and preserve acceptance evidence.':'Management session failed twice; saved decisions and charges retained.',
+    created_at:'2026-11-24T00:'+String(wave).padStart(2,'0')+':00Z'});
+   // Finished assignments are counted; their results do not come back into every later decision.
    const assignment_id=uuid(3200+wave*2+i);
    x.bindings.push({assignment_id,node_id:i%2?PLAN:EXEC,created_at:'2026-01-01T00:00:00Z'});
    x.statuses.push({id:assignment_id,status:'completed'});
   }
-  const before=JSON.parse(buildManagementDecisionContext(x,200000));
-  const text=buildManagementDecisionContext(x,48000),ctx=JSON.parse(text);
-  assert.equal(ctx.exceptions.length,47+2*wave);
-  assert.deepEqual(restorePacked(ctx),before);
-  console.log('MISSION85_GROWTH_WAVE_PASS '+JSON.stringify({wave,exceptions:ctx.exceptions.length,chars:text.length}));
+  const full=JSON.parse(buildManagementDecisionContext(x,1000000)),text=buildManagementDecisionContext(x,LIMIT),context=JSON.parse(text);
+  assert.ok(text.length<=LIMIT);
+  assert.equal(context.savedBodyReferences,undefined,'nothing is named by reference');
+  // The approved final contract is the contract of the current milestone; resolved, it is that contract.
+  assert.deepEqual(full.project.approvedContract.finalContract,{$ref:'#/project/approvedContract/currentMilestone/contract'});
+  full.project.approvedContract.finalContract=full.project.approvedContract.currentMilestone.contract;
+  const told=restore(context);told.project.approvedContract.finalContract=told.project.approvedContract.currentMilestone.contract;
+  assert.deepEqual(told,full);
+  assert.equal(full.exceptions.length,47+2*wave);
+  assert.equal(full.evidence.length,x.evidence.length);
+  assert.equal(full.historyReferences.omittedHistoricalAssignments,x.bindings.length-full.historyReferences.selectedAssignmentIds.length);
  }
- // Genuine uniquely unrepresentable evidence must never be truncated, redacted,
- // summarized, or sent to any paid provider by this assembler.
  x.exceptions.push({id:uuid(3000),origin_id:EXEC,owner_id:QA,status:'open',reason:'objective',
   detail:'Unique mandatory source evidence '+'E'.repeat(90000),created_at:'2026-11-24T08:00:00Z'});
- assert.throws(()=>buildManagementDecisionContext(x,48000),/exceeds bounded context/);
-});
-
-test('post-Mission85 growth: repeated open exceptions plus archived assignments remain lossless',()=>{
- const x=fixture();
- for(let i=0;i<5;i++){
-  const assignment_id=uuid(3900+i);
-  x.bindings.push({assignment_id,node_id:i%2?PLAN:EXEC,created_at:'2026-01-01T00:00:00Z'});
-  x.statuses.push({id:assignment_id,status:'completed'});
-  x.exceptions.push({
-   id:uuid(5100+i),origin_id:i%2?PLAN:EXEC,owner_id:QA,reason:'objective',status:'open',
-   detail:'Management session failed twice; saved decisions and charges retained.',
-   created_at:'2026-11-24T15:'+String(i+35).padStart(2,'0')+':00Z'
-  });
- }
- const full=JSON.parse(buildManagementDecisionContext(x,200000));
- const compressed=buildManagementDecisionContext(x,48000),parsed=JSON.parse(compressed);
- assert.ok(compressed.length<=48000);
- assert.equal(parsed.exceptions.length,52);
- assert.deepEqual(restorePacked(parsed),full);
- assert.equal(parsed.historyReferences.omittedHistoricalAssignments,
-  x.bindings.length-parsed.historyReferences.selectedAssignmentIds.length);
- console.log('MISSION95_LATE_GROWTH_PASS '+JSON.stringify({
-  fullChars:JSON.stringify(full).length,compressedChars:compressed.length,exceptions:52
- }));
+ assert.throws(()=>buildManagementDecisionContext(x,LIMIT),/exceeds bounded context/);
 });

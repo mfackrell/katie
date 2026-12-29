@@ -91,9 +91,12 @@ test('duplicate parents cannot remove a generated target; escaped pointer keys a
  assert.ok(compact.contextReferencePaths.some(path=>path.startsWith('#/pendingWorkerMissions/0/projectEvidence/')));
 });
 
-test('genuinely unique over-capacity source still fails without altering authority or source',()=>{
+test('the source a pending worker reads itself is named when it has no room; authority and source are unchanged',()=>{
  const x=fixture();x.pendingMissions[0].project_evidence.source='Unique retained source '+'z'.repeat(96000);
- const before=JSON.stringify(x);assert.throws(()=>buildManagementDecisionContext(x),/exceeds bounded context/);assert.equal(JSON.stringify(x),before);
+ const before=JSON.stringify(x),mission=JSON.parse(buildManagementDecisionContext(x,96000)).pendingWorkerMissions[0];assert.equal(JSON.stringify(x),before);
+ assert.deepEqual(mission.projectEvidence.source.source,{table:'agent_missions',id:mission.id,column:'project_evidence',field:'source'});
+ assert.equal(mission.projectEvidence.source.rawCharacters,x.pendingMissions[0].project_evidence.source.length);
+ assert.ok(mission.measuredSourceChars.projectEvidence>96000,'the manager still sizes the order by the complete source');
 });
 
 test('existing first-tier references identify only generated locations alongside literal schema $ref data',()=>{
@@ -139,7 +142,6 @@ test('only bound project-management evidence uses the existing 96k envelope; wor
  assert.ok(compact.length<original.length,'Larger authorized evidence window still removes exact duplicate values above48k');
  assert.deepEqual(restore(JSON.parse(compact)),JSON.parse(original));
  x.pendingMissions[0].project_evidence.source='Unique source '+'x'.repeat(60000);
- assert.throws(()=>buildManagementDecisionContext(x),/exceeds bounded context/);
  const expanded=buildManagementDecisionContext(x,96000);
  assert.ok(expanded.length>48000&&expanded.length<=96000);
  assert.deepEqual(restore(JSON.parse(expanded)),JSON.parse(buildManagementDecisionContext(x,1000000)));

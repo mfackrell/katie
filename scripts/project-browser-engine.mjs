@@ -33,6 +33,9 @@ export function acceptanceBudget(contract,{profiles=MATRIX_PROFILES}={}){
 }
 // Receipts allow 2000 characters per check detail.
 const DETAIL_LIMIT=1900;
+// A browser call that is given all the time that is left ends on its own timer, which can fire a moment before the clock
+// shows the deadline. What fails that close to it failed for lack of time, not because of the application.
+export const outOfTime=(deadline,now=Date.now())=>now>=deadline-50;
 const budgetExceeded=what=>`budget-exceeded: the time allowed for rendered acceptance ran out ${what}; no result was assumed`;
 const sameIssue=(a,b)=>a.code===b.code&&a.element===b.element&&a.detail===b.detail;
 
@@ -121,7 +124,7 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
     // Document responses with a server error status: an unhealthy deployment,
     // reported to unit execution as an infrastructure signal.
     const serverErrors = [];
-    const signal = (message, expired = Date.now() >= deadline) => signals?.push({ index: scenarioIndex, message: message ?? null, expired: Boolean(message) && expired, serverErrors: [...serverErrors] });
+    const signal = (message, expired = outOfTime(deadline)) => signals?.push({ index: scenarioIndex, message: message ?? null, expired: Boolean(message) && expired, serverErrors: [...serverErrors] });
     await context.route('**/*', async route => {
       const request = route.request();
       if (!localRequestAllowed(request.url(), origin, request.method())) {
@@ -256,12 +259,12 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
         report(true, `${assertions} rendered application assertion(s) passed`);
         signal(null);
       } catch (error) {
-        signal(String(error?.message ?? error), !error?.visual && Date.now() >= deadline);
+        signal(String(error?.message ?? error), !error?.visual && outOfTime(deadline));
         if(visualProfile){let image;try{image=await page.screenshot({type:'jpeg',quality:75,timeout:stepTimeout()});}catch{}checks.push({...visualProfile,passed:false,issues:[{code:'browser-visual-check',element:'page',detail:String(error.message).slice(0,600)}],controlsInspected:0,image});}
         else {
           // Running out of time is its own, explicit failure: nothing that was
           // not measured is assumed to have passed.
-          const expired = !error.visual && Date.now() >= deadline, original = String(error.message);
+          const expired = !error.visual && outOfTime(deadline), original = String(error.message);
           const message = (expired && !original.startsWith('budget-exceeded') ? budgetExceeded('during this scenario') + ' (' + original.slice(0, 300) + ')' : original).slice(0, 600);
           report(false, message, error.visual ? null : {...(current ?? {step:null,action:null,selector:null}), message});
         }
@@ -331,7 +334,7 @@ export async function runScenarioMatrixReport(contract,origin,options={}){
   let checks;const records=[];
   try{if(Date.now()>=deadline)throw Error(budgetExceeded('before this profile started'));checks=await runScenarios(contract,origin,{...options,profiles:undefined,control:false,cache,timeout:Math.max(1,deadline-Date.now()),profile,observe:record=>records.push(record)});}
   catch(error){
-   const original=String(error.message),message=(Date.now()>=deadline&&!original.startsWith('budget-exceeded')?budgetExceeded('in this profile')+' ('+original.slice(0,300)+')':original).slice(0,600);
+   const original=String(error.message),message=(outOfTime(deadline)&&!original.startsWith('budget-exceeded')?budgetExceeded('in this profile')+' ('+original.slice(0,300)+')':original).slice(0,600);
    checks=contract.scenarios.map(s=>({name:s.name,passed:false,detail:message}));records.length=0;
   }
   results.push({profile,checks,records});
@@ -471,7 +474,7 @@ export async function runAcceptanceUnits(contract,origin,units,{deadline,minStar
    if(isolate&&browser){await browser.close().catch(()=>{});browser=null;}
    if(!browser?.isConnected()){
     try{browser=await launchBrowser(options,deadline);}
-    catch(error){browser=null;await done({unit,status:'inconclusive',started:true,seconds:seconds(),reason:Date.now()>=deadline?'deadline':'browser',detail:String(error?.message??error).slice(0,300)});continue;}
+    catch(error){browser=null;await done({unit,status:'inconclusive',started:true,seconds:seconds(),reason:outOfTime(deadline)?'deadline':'browser',detail:String(error?.message??error).slice(0,300)});continue;}
    }
    const signals=[],common={...options,browser,cache,signals,perception,observe:undefined,profiles:undefined,timeout:Math.max(1,deadline-Date.now())};
    let result,escaped=null;
@@ -481,7 +484,7 @@ export async function runAcceptanceUnits(contract,origin,units,{deadline,minStar
      const entry=audit.profiles[0];
      // An unavailable control render is a complete result (it excuses nothing)
      // unless its cause is infrastructure.
-     if(!entry.available&&!signals.length&&classifyInfrastructure({message:entry.reason,expired:Date.now()>=deadline}))signals.push({message:entry.reason,expired:Date.now()>=deadline,serverErrors:[]});
+     if(!entry.available&&!signals.length&&classifyInfrastructure({message:entry.reason,expired:outOfTime(deadline)}))signals.push({message:entry.reason,expired:outOfTime(deadline),serverErrors:[]});
      result={id:profile.id,available:entry.available,...(entry.reason?{reason:entry.reason}:{}),issues:entry.issues};
     }else if(unit.kind==='scenario-matrix'){
      const records=[],single={...contract,scenarios:[contract.scenarios[unit.scenario]]};
@@ -493,7 +496,7 @@ export async function runAcceptanceUnits(contract,origin,units,{deadline,minStar
      if(!capture)throw Error('Target page, context or browser has been closed before the capture reported');
      result=capture;
     }
-   }catch(error){escaped={message:String(error?.message??error),expired:Date.now()>=deadline};}
+   }catch(error){escaped={message:String(error?.message??error),expired:outOfTime(deadline)};}
    const infrastructure=firstInfrastructure(signals)??(escaped?{reason:classifyInfrastructure(escaped)??'browser',detail:String(escaped.message).slice(0,300)}:null);
    if(infrastructure){await done({unit,status:'inconclusive',started:true,seconds:seconds(),...infrastructure});continue;}
    if(unit.kind==='control')known[unit.profile]=result;
