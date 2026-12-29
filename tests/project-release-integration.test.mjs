@@ -156,6 +156,7 @@ function commit(root, message, files) {
   git(root, 'commit', '-q', '--allow-empty', '-m', message);
   return git(root, 'rev-parse', 'HEAD');
 }
+const lines = (first, last) => [first, '2', '3', '4', last, ''].join('\n');
 // A frozen baseline, a verified head on a run branch, and a default branch that moved on meanwhile.
 function fixture(verifiedFiles = {}, movedFiles = {}) {
   const root = mkdtempSync(join(tmpdir(), 'release-tree-'));
@@ -165,11 +166,11 @@ function fixture(verifiedFiles = {}, movedFiles = {}) {
   const baseline = commit(repo, 'baseline', {
     'README.md': 'baseline\n', 'package.json': '{"name":"fixture"}\n', '.github/workflows/ci.yml': 'name: ci\n', 'scripts/tool.mjs': 'export {};\n',
     'supabase/migrations/1_init.sql': 'select 1;\n', 'app/other/page.tsx': 'other\n', 'app/feature/old.tsx': 'old\n',
-    'app/feature/keep.tsx': 'keep v1\n', 'lib/feature/util.ts': 'util v1\n', 'docs/feature.md': 'doc v1\n',
+    'app/feature/keep.tsx': lines('keep', 'end'), 'lib/feature/util.ts': 'util v1\n', 'docs/feature.md': 'doc v1\n',
   });
   git(repo, 'checkout', '-q', '-b', 'run/verified');
   const verified = commit(repo, 'verified head', {
-    'app/feature/old.tsx': null, 'app/feature/page.tsx': 'page\n', 'app/feature/keep.tsx': 'keep v2 (project)\n',
+    'app/feature/old.tsx': null, 'app/feature/page.tsx': 'page\n', 'app/feature/keep.tsx': lines('keep', 'end (project)'),
     'app/feature/[id]/page.tsx': 'dynamic\n', 'lib/feature/util.ts': 'util v2 (project)\n', 'tests/feature/a.test.mjs': 'test\n',
     'docs/feature.md': 'doc v2 (project)\n', ...verifiedFiles,
   });
@@ -177,7 +178,7 @@ function fixture(verifiedFiles = {}, movedFiles = {}) {
   const base = commit(repo, 'default branch moved', {
     'README.md': 'moved\n', 'scripts/new-tool.mjs': 'export {};\n', 'supabase/migrations/2_more.sql': 'select 2;\n',
     'app/other/new.tsx': 'new\n', 'app/feature/extra.tsx': 'added on the default branch under the prefix\n',
-    'app/feature/keep.tsx': 'keep v1 (changed on the default branch)\n', 'lib/feature/util.ts': 'util v1 (changed on the default branch)\n',
+    'app/feature/keep.tsx': lines('keep (default branch)', 'end'),
     ...movedFiles,
   });
   return {root, repo, baseline, verified, base, done: () => rmSync(root, {recursive: true, force: true})};
@@ -185,7 +186,7 @@ function fixture(verifiedFiles = {}, movedFiles = {}) {
 const prefixes = ['app/feature/', 'lib/feature/', 'tests/feature/', 'docs/feature.md'];
 const refusedAs = reason => error => error instanceof ReleaseRefusal && error.reason === reason;
 
-test('integration commit: default-branch tree with every approved prefix identical to the verified head', () => {
+test('integration commit: the current default-branch tree with the approved change merged into it', () => {
   const f = fixture();
   try {
     const built = buildReleaseIntegration({repo: f.repo, baseSha: f.base, verifiedSha: f.verified, prefixes, message: 'Release fixture'});
@@ -193,18 +194,18 @@ test('integration commit: default-branch tree with every approved prefix identic
     assert.equal(git(f.repo, 'rev-list', '--parents', '-n', '1', built.integrationSha), built.integrationSha + ' ' + f.base);
     // Nothing outside the approved scope changed relative to the current default branch.
     const changed = git(f.repo, 'diff', '--name-only', '--no-renames', f.base, built.integrationSha).split('\n').sort();
-    assert.deepEqual(changed, ['app/feature/[id]/page.tsx', 'app/feature/extra.tsx', 'app/feature/keep.tsx', 'app/feature/old.tsx',
+    assert.deepEqual(changed, ['app/feature/[id]/page.tsx', 'app/feature/keep.tsx', 'app/feature/old.tsx',
       'app/feature/page.tsx', 'docs/feature.md', 'lib/feature/util.ts', 'tests/feature/a.test.mjs']);
     assert.deepEqual([...built.changed].sort(), changed);
     assert.ok(changed.every(path => releaseScopeContains(path, prefixes)));
-    // Every prefix is the same Git object as at the verified head: deletions, replacements and additions included.
-    for (const path of ['app/feature', 'lib/feature', 'tests/feature', 'docs/feature.md'])
+    // What only the project changed is the same Git object as at the verified head.
+    for (const path of ['app/feature/page.tsx', 'app/feature/[id]/page.tsx', 'lib/feature', 'tests/feature', 'docs/feature.md'])
       assert.equal(git(f.repo, 'rev-parse', built.integrationSha + ':' + path), git(f.repo, 'rev-parse', f.verified + ':' + path), path);
     const tree = git(f.repo, 'ls-tree', '-r', '--name-only', built.integrationSha).split('\n');
     assert.ok(!tree.includes('app/feature/old.tsx'), 'deleted by the project');
-    assert.ok(!tree.includes('app/feature/extra.tsx'), 'what the default branch has under the prefix is removed');
-    assert.equal(git(f.repo, 'show', built.integrationSha + ':app/feature/keep.tsx'), 'keep v2 (project)');
-    assert.equal(git(f.repo, 'show', built.integrationSha + ':lib/feature/util.ts'), 'util v2 (project)');
+    // What the default branch gained under a prefix since the baseline stays, and a file that both changed holds both changes.
+    assert.equal(git(f.repo, 'show', built.integrationSha + ':app/feature/extra.tsx'), 'added on the default branch under the prefix');
+    assert.equal(git(f.repo, 'show', built.integrationSha + ':app/feature/keep.tsx'), lines('keep (default branch)', 'end (project)').trim());
     // Everything else is the CURRENT default branch, not the frozen baseline.
     for (const path of ['README.md', 'scripts/new-tool.mjs', 'supabase/migrations/2_more.sql', 'app/other/new.tsx', 'package.json', '.github/workflows/ci.yml'])
       assert.equal(git(f.repo, 'rev-parse', built.integrationSha + ':' + path), git(f.repo, 'rev-parse', f.base + ':' + path), path);
@@ -216,18 +217,36 @@ test('integration commit: default-branch tree with every approved prefix identic
   } finally { f.done(); }
 });
 
-test('integration commit: an already integrated scope yields an empty change set, a missing prefix is removed', () => {
+test('integration commit: an already integrated scope and a project without a change yield an empty change set', () => {
   const f = fixture();
   try {
     const first = buildReleaseIntegration({repo: f.repo, baseSha: f.base, verifiedSha: f.verified, prefixes, message: 'Release fixture'});
     const again = buildReleaseIntegration({repo: f.repo, baseSha: first.integrationSha, verifiedSha: f.verified, prefixes, message: 'Release fixture'});
     assert.deepEqual(again.changed, []);
     assert.equal(again.tree, first.tree);
-    // A prefix the verified head does not have at all is removed from the default branch.
+    // A verified head that is the baseline changed nothing: nothing of the default branch is taken back.
     const only = buildReleaseIntegration({repo: f.repo, baseSha: f.base, verifiedSha: f.baseline, prefixes: ['tests/feature/', 'app/feature/'], message: 'Release fixture'});
-    assert.deepEqual([...only.changed].sort(), ['app/feature/extra.tsx', 'app/feature/keep.tsx']);
-    assert.equal(git(f.repo, 'ls-tree', '--name-only', only.integrationSha, 'tests/'), '', 'the default branch never had the prefix either');
-    assert.equal(git(f.repo, 'rev-parse', only.integrationSha + ':app/feature'), git(f.repo, 'rev-parse', f.baseline + ':app/feature'));
+    assert.deepEqual(only.changed, []);
+    assert.equal(only.tree, git(f.repo, 'rev-parse', f.base + '^{tree}'));
+  } finally { f.done(); }
+});
+
+test('integration commit is refused, and names the files, when both sides changed the same lines', () => {
+  for (const [moved, path] of [[{'lib/feature/util.ts': 'util v1 (default branch)\n'}, 'lib/feature/util.ts'],
+    [{'app/feature/old.tsx': 'old (default branch)\n'}, 'app/feature/old.tsx']]) {
+    const f = fixture({}, moved);
+    try {
+      assert.throws(() => buildReleaseIntegration({repo: f.repo, baseSha: f.base, verifiedSha: f.verified, prefixes, message: 'Release fixture'}),
+        error => refusedAs('integration_conflict')(error) && error.message.endsWith(': ' + path), path);
+    } finally { f.done(); }
+  }
+  // A verified head that shares no history with the default branch has no baseline to merge from.
+  const f = fixture();
+  try {
+    git(f.repo, 'checkout', '-q', '--orphan', 'unrelated');
+    const unrelated = commit(f.repo, 'unrelated', {'app/feature/page.tsx': 'page\n'});
+    assert.throws(() => buildReleaseIntegration({repo: f.repo, baseSha: f.base, verifiedSha: unrelated, prefixes, message: 'Release fixture'}),
+      refusedAs('integration_baseline_unavailable'));
   } finally { f.done(); }
 });
 
@@ -252,12 +271,12 @@ test('integration commit is refused when anything outside the approved scope, or
         error => refusedAs('scope_violation')(error) && /Symlinks/.test(error.message));
     } finally { f.done(); }
   }
-  // The default branch has a FILE where the approved directory prefix has to be created: creating it would delete a path outside the scope.
+  // The default branch has a FILE where the approved directory prefix has to be created: there is nothing to merge into.
   {
     const f = fixture({}, {'tests/feature': 'a file, not a directory\n'});
     try {
       assert.throws(() => buildReleaseIntegration({repo: f.repo, baseSha: f.base, verifiedSha: f.verified, prefixes, message: 'Release fixture'}),
-        error => refusedAs('scope_violation')(error) && /outside the approved scope/.test(error.message));
+        refusedAs('integration_conflict'));
     } finally { f.done(); }
   }
   // The verified head has a file where the approved scope names a directory (and the reverse).
@@ -293,7 +312,13 @@ test('an existing integration commit is refused when it is not exactly the asser
     const direct = commit(f.repo, 'outside change', {'README.md': 'tampered\n', 'app/feature/page.tsx': 'page\n'});
     assert.throws(() => checkReleaseIntegration({repo: f.repo, baseSha: f.base, integrationSha: direct, verifiedSha: f.verified, prefixes}),
       refusedAs('scope_violation'));
-    // Inside the scope but not identical to the verified head.
+    // The project's own copy instead of the merge: it takes back what the default branch gained.
+    git(f.repo, 'checkout', '-q', '--detach', built.integrationSha);
+    git(f.repo, 'reset', '-q', '--soft', f.base);
+    const clobbered = commit(f.repo, 'whole files of the verified head', {'app/feature/keep.tsx': lines('keep', 'end (project)')});
+    assert.throws(() => checkReleaseIntegration({repo: f.repo, baseSha: f.base, integrationSha: clobbered, verifiedSha: f.verified, prefixes}),
+      refusedAs('integration_mismatch'));
+    // Inside the scope but not the verified content.
     git(f.repo, 'checkout', '-q', '--detach', f.base);
     const different = commit(f.repo, 'not the verified content', {'app/feature/page.tsx': 'something else\n'});
     assert.throws(() => checkReleaseIntegration({repo: f.repo, baseSha: f.base, integrationSha: different, verifiedSha: f.verified, prefixes}),
@@ -325,7 +350,7 @@ test('workflow steps: build from the current default branch, publish once, re-as
       const built = buildStep(env, work);
       assert.equal(built.baseSha, f.base);
       assert.equal(built.integrationBranch, releaseBranch(projectId, f.verified, 1));
-      assert.equal(built.changedPaths, 8);
+      assert.equal(built.changedPaths, 7);
       const pushed = pushStep(env, work);
       assert.equal(pushed.pushed, true);
       assert.equal(git(origin, 'rev-parse', 'refs/heads/' + built.integrationBranch), built.integrationSha);

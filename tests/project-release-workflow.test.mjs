@@ -97,7 +97,7 @@ test('release workflow: the scope assertion precedes every write, the merge re-a
   // The build and the pre-merge check are the diff-inside-prefix assertion.
   const builder = readFileSync('scripts/project-release-integrate.mjs', 'utf8');
   assert.match(builder, /const changed = assertReleaseChanges\(releaseChanges\(repo, baseSha, tree\), prefixes\);\s+const integrationSha = git\(\['commit-tree'/);
-  assert.match(builder, /export function checkReleaseIntegration[\s\S]*?assertReleaseChanges\(releaseChanges\(repo, baseSha, integrationSha\), prefixes\);\s+assertReleasePrefixesIdentical/);
+  assert.match(builder, /export function checkReleaseIntegration[\s\S]*?assertReleaseChanges\(releaseChanges\(repo, baseSha, integrationSha\), prefixes\);\s+if \(facts\.tree !== mergedTree\(git, baseSha, verifiedSha, prefixes\)\)/);
   assert.match(builder, /'diff-tree', '-r', '-z', '--raw', '--no-renames'/);
   assert.doesNotMatch(builder, /--force|push', '-f|reset --hard/);
 

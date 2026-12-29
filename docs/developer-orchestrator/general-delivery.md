@@ -1827,6 +1827,12 @@ Every other project keeps every rule it has.
   request, runs the full `ci` gate for that exact commit, and fast-forwards the
   default branch to it only when the gate succeeded. It then starts the
   migration workflow.
+- **Integration is a merge.** What the project changed under its approved scope
+  since its baseline is merged into the default branch's current tree
+  (`scripts/project-release-integrate.mjs`), and `ci` runs on the result. Work
+  that reached the same files meanwhile stays. Where both changed the same
+  lines the release fails with `integration_conflict` and names the files;
+  once they are reconciled, `project_release_retry` starts it again.
 - The release phase then has production built itself. It records the event
   `project_release_awaiting_production` and, where the production runtime
   holds the deploy hook of the default branch
