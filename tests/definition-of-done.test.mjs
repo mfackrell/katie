@@ -130,7 +130,7 @@ function checks({results = [], allowed = true, fail = false} = {}) {
     const row = {reason: null, detail: null, result: null, ...unit, attempts: (rows.get(unit.unit)?.attempts ?? 0) + 1}; rows.set(unit.unit, row); return row; }};
   return {rows, runs, sessions, tick: (deadline = Date.now() + 1e6) => advanceLiveChecks({origin: 'https://x.example.com', headSha: 'a'.repeat(40)}, definition, 'd'.repeat(64), 'p',
     {store, deadline, session: async () => { if (!allowed) return null; sessions.made++; return {cookies: {access: 's'}, end: async () => { sessions.ended++; }}; },
-      run: async (scenario, _origin, options) => { runs.push([scenario.name, options.run, Boolean(options.session)]); if (fail) throw Error('broken'); return results.shift() ?? {status: 'complete', passed: true, detail: 'ok', observed: []}; }})};
+      run: async (scenario, _origin, options) => { runs.push([scenario.name, options.run, Boolean(options.session), options.separate]); if (fail) throw Error('broken'); return results.shift() ?? {status: 'complete', passed: true, detail: 'ok', observed: []}; }})};
 }
 const no = {status: 'complete', passed: false, detail: 'no answer', observed: []}, broken = {status: 'inconclusive', reason: 'network', detail: 'net'};
 
@@ -164,6 +164,11 @@ test('live checks: no permission, no time and a broken infrastructure decide not
   for (let i = 0; i < 6; i++) last = await down.tick();
   assert.equal(last.state, 'unavailable');
   assert.equal(last.reason, 'network');
+  const died = checks({results: [{...broken, reason: 'browser'}]});
+  assert.equal((await died.tick()).state, 'pending');
+  assert.equal(died.runs.length, 1, 'a dead browser ends the tick; the other checks keep their attempts');
+  assert.equal((await died.tick()).state, 'complete');
+  assert.deepEqual(died.runs.map(r => r[3]), [false, true, false], 'only the check whose browser died runs in separate processes');
   const crash = checks({fail: true});
   await assert.rejects(crash.tick(), /broken/);
   assert.deepEqual(crash.sessions, {made: 1, ended: 1}, 'the session ends whatever happens');

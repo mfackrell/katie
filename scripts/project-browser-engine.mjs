@@ -451,10 +451,10 @@ export function classifyInfrastructure(signal){
  return null;
 }
 const firstInfrastructure=signals=>{for(const signal of signals){const reason=classifyInfrastructure(signal);if(reason)return{reason,detail:signal.serverErrors?.length?'The deployment answered HTTP '+signal.serverErrors[0]:String(signal.message).slice(0,300)};}return null;};
-export async function launchUnitBrowser({executablePath,deployed=false,proxy},deadline){
+export async function launchUnitBrowser({executablePath,deployed=false,proxy,separate=false},deadline){
  const launch=async(launchTimeout=Math.min(20_000,Math.max(1,deadline-Date.now())))=>playwright.launch({
   executablePath:executablePath??await chromium.executablePath(),
-  args:deployed?chromium.args:chromium.args.filter(arg=>arg!=='--single-process'),
+  args:deployed&&!separate?chromium.args:chromium.args.filter(arg=>arg!=='--single-process'),
   ...(proxy?{proxy}:{}),headless:true,timeout:launchTimeout});
  return launchLocalChromium(launch,deadline);
 }

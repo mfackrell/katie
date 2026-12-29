@@ -36,10 +36,14 @@ export async function advanceLiveChecks(target:{origin:string;headSha:string},de
   try{
    const {origin,cookies}=await productionAccess(target.origin,deps.request);
    const token=createHash('sha256').update([hash,target.headSha,i,attempt,row?.attempts??0].join(':')).digest('hex').slice(0,10);
-   const result=await run(scenario,origin,{deadline:deps.deadline,run:token,cookies,session:session?.cookies});
+   const result=await run(scenario,origin,{deadline:deps.deadline,run:token,cookies,session:session?.cookies,
+    // The single-process browser died here before: the next attempt runs it as separate processes.
+    separate:row?.reason==='browser'});
    rows.set(unit(i,attempt),await deps.store.store(binding,result.status==='complete'
     ?{unit:unit(i,attempt),status:'complete',result:{name:scenario.name,passed:result.passed,detail:result.detail,observed:result.observed}}
     :{unit:unit(i,attempt),status:'inconclusive',reason:result.reason,detail:result.detail.slice(0,600)}));
+   // The next browser on this machine would die as well and use up an attempt of its check.
+   if(result.status!=='complete'&&result.reason==='browser')break;
   }finally{await session?.end().catch(()=>{});}
  }
  if(pending().length)return{state:'pending',reason:null,detail:progress()};

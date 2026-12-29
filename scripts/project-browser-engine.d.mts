@@ -15,7 +15,7 @@ export type PlatformFinding={code:string;element:string;detail:string;profiles:s
  * findings that match one of its entries exactly, in the same profile, do not count against the
  * candidate. Findings on contract targets are never excused.
  */
-export type BrowserOptions={executablePath?:string;timeout?:number;deployed?:boolean;cookies?:PreviewCookie[];proxy?:{server:string;username?:string;password?:string};perception?:boolean;excused?:PlatformFinding[]};
+export type BrowserOptions={executablePath?:string;timeout?:number;deployed?:boolean;separate?:boolean;cookies?:PreviewCookie[];proxy?:{server:string;username?:string;password?:string};perception?:boolean;excused?:PlatformFinding[]};
 export function runScenarios(contract:unknown,origin:string,options?:BrowserOptions):Promise<AcceptanceCheck[]>;
 /** `platformIssues` is present only when an `excused` list was supplied. */
 export type VisualCapture=VisualProfile&{passed:boolean;issues:VisualIssue[];controlsInspected:number;image:Buffer;platformIssues?:VisualIssue[]};

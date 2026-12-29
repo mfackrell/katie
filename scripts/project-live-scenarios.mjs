@@ -1,6 +1,8 @@
 // Live checks: what a definition of done has the DO do on production, as a person would: click, type, wait for the
 // answer, read what the page and the server then say. Unlike the signed-out browser contract they may use a signed-in
 // session, real integrations and stored results. The same confinement applies: no request leaves the verified origin.
+import {statfsSync} from 'node:fs';
+import {freemem} from 'node:os';
 import {confineContext,launchUnitBrowser,localRequestAllowed,protectedPreviewHeaders,classifyInfrastructure} from './project-browser-engine.mjs';
 import {INTERACTION,LIMIT,validateLiveScenarios} from './project-live-contract.mjs';
 
@@ -8,6 +10,8 @@ export const LIVE_ENGINE_VERSION='live-1';
 /** One check, from its browser start to its last assertion, and the part of it kept for undoing what the check created. */
 export const LIVE_SCENARIO_MS=170_000;
 const CLEANUP_MS=50_000;
+// A browser that died says nothing about the product; what the machine still had says why it may have died.
+const room=()=>{const disk=statfsSync('/tmp');return `free: ${Math.round(disk.bavail*disk.bsize/2**20)} MB of disk, ${Math.round(freemem()/2**20)} MB of memory`;};
 const short=value=>String(value).replace(/\s+/g,' ').trim().slice(0,LIMIT.observed);
 const named=(headers,cookies)=>{
  const kept=Object.entries(headers).filter(([k])=>k.toLowerCase()==='cookie').flatMap(([,v])=>String(v).split(';').map(x=>x.trim())).filter(x=>x&&!Object.hasOwn(cookies,x.split('=')[0]));
@@ -114,7 +118,7 @@ export async function runLiveScenario(scenario,origin,{deadline,run,cookies=[],s
   return{status:'complete',passed:true,detail:`${assertions} result(s) read on the live product as required`+(kept.length?`; ${kept.length} request(s) to other hosts were blocked`:''),observed};
  }catch(error){
   const message=short(error?.message??error),reason=classifyInfrastructure({message,serverErrors,expired:expired||Date.now()>=until-50});
-  if(reason)return{status:'inconclusive',reason,detail:serverErrors.length?'The deployment answered HTTP '+serverErrors[0]:message};
+  if(reason)return{status:'inconclusive',reason,detail:serverErrors.length?'The deployment answered HTTP '+serverErrors[0]:reason==='browser'?`${message} (${room()})`:message};
   return{status:'complete',passed:false,detail:(current?`${current.action} ${JSON.stringify(short(current.selector??current.path??current.until?.selector??''))}: `:'')+message,observed};
  }finally{await browser?.close().catch(()=>{});}
 }
