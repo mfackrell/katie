@@ -39,8 +39,8 @@ const needsOwner={state:'none',stale:false,capacity:null,snapshotHash:'h'.repeat
 // position a stopped task goes on from (by task id; an Error is a failed read). refused: the error a
 // continuation meets; goingOn: the tasks that went on in the meantime.
 // plans: the plan the newest approval of a task holds (by task id).
-function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,ended=[],runs={},limits=policy,now=NOW,live={},plans={},claims={},losses={},pauses={},saved={},refused=null,goingOn=[],impediment={},qualified=null,release='c'.repeat(40)}){
- const seen={savedReads:[],pauseReads:[],statuses:null,live:[],proposed:[],continued:[],coverageAsked:0,lostChecks:[],runLooks:[],grantReads:[],impediments:[],named:[],claimReads:[],lossReads:[],paused:[],committed:[],releaseAsked:0};
+function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,ended=[],runs={},limits=policy,now=NOW,live={},plans={},claims={},losses={},pauses={},saved={},refused=null,goingOn=[],impediment={},qualified=null,release='c'.repeat(40),unpaid={}}){
+ const seen={savedReads:[],pauseReads:[],statuses:null,live:[],proposed:[],continued:[],coverageAsked:0,lostChecks:[],runLooks:[],grantReads:[],impediments:[],named:[],claimReads:[],lossReads:[],paused:[],credit:[],committed:[],releaseAsked:0};
  const answer=(table,calls)=>{
   const where=(kind,column)=>calls.find(call=>call[0]===kind&&call[1]===column)?.[2];
   if(table==='work_projects')return {data:[{id:'project',active_mission_id:'mission'}],error:null};
@@ -88,6 +88,7 @@ function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,ended=[],ru
   prepareLifecycleOwnerProposal:async id=>{seen.proposed.push(id);return {state:'none',reasons:[]};},
   fruitlessDispatchWait:impediments.fruitlessDispatchWait,samePosition:impediments.samePosition,DISPATCH_CLAIMS_READ,APPROVAL_POSITION,DISPATCH_LOST_EVENT:impediments.DISPATCH_LOST_EVENT,
   impedimentOf:impediments.impedimentOf,LifecycleImpediment:impediments.LifecycleImpediment,databaseMessage:impediments.databaseMessage,
+  creditStillMissing:async(task,project,approvalId,code)=>{seen.credit.push([task.id,project,approvalId,code]);if(unpaid[task.id] instanceof Error)throw unpaid[task.id];return unpaid[task.id]===true;},
   recordDispatchPause:async input=>{seen.paused.push({...input});return true;},
   recordLifecycleImpediment:async input=>{seen.impediments.push([input.taskId,input.impediment.reason]);return true;},
   dispatchUngranted:async id=>{seen.grantReads.push(id);return ungranted.includes(id);},
@@ -567,6 +568,49 @@ test('an impediment is recorded with the hand-over to the manager exactly when t
   assert.deepEqual([last().attempt,last().handOver],[2,true]);
   assert.equal(await record('plan_platform_maximum_exceeded',null),true);assert.deepEqual([last().attempt,last().handOver],[1,true]);
   assert.equal(await record('release_unqualified',null),true);assert.deepEqual([last().attempt,'handOver' in last()],[1,false]);
+ }finally{Date.now=real;}
+});
+
+test('a task whose run the account could not pay for waits for the account, and then goes on without another wait',async()=>{
+ const code='credit_balance_exhausted',continuable={...needsOwner,continuation:{eligible:true,reason:'infrastructure'}};
+ const task=detail=>({id:'t',status:'blocked',repository_full_name:'owner/repo',external:{developerApprovalId:'a',developerDispatchSince:old,attempted:true,receipt:{outcome:'BLOCKED',run_id:5,stop:'infrastructure',continuable:true,stopDetail:{kind:'infrastructure',detail}}}});
+ const run=async(detail,unpaid)=>{const h=pass({tasks:[task(detail)],approvals:[approval('a','t')],live:{t:continuable},claims:{t:null},unpaid:{t:unpaid}});await h.summary;return h.seen;};
+ const paid='NATIVE_PROVIDER_CREDIT_EXHAUSTED: '+code;
+ for(const unpaid of [true,Error('GitHub cannot be read')]){
+  const seen=await run(paid,unpaid);
+  assert.deepEqual([seen.credit,seen.continued,seen.live,seen.impediments,seen.committed],[[['t','project','a',code]],[],[],[],[]],'nothing is dispatched or decided');
+ }
+ const back=await run(paid,false);
+ assert.deepEqual([back.continued,back.claimReads,back.paused],[['t'],[],[]],'continued under its plan, whatever ran before');
+ // Any other stop keeps its rule: here its history cannot be read, so it is left alone and no account is looked at.
+ const other=await run('NATIVE_HOST_DENIED: native repair failed; evidence retained',true);
+ assert.deepEqual([other.credit,other.claimReads,other.continued],[[],['t'],[]]);
+});
+
+test('the account is looked at once per recorded time, by a workflow of its own, and the owner is told once',async()=>{
+ const from=source.indexOf("const CREDIT_WORKFLOW="),code=compile(source.slice(from,source.indexOf('\n}\n',from)+3))+';creditStillMissing';
+ const events=[],told=[],dispatched=[];let now=NOW,runs=[],funded=false;
+ const db={rpc:async(name,args)=>{assert.equal(name,'project_publish');told.push(args);return {error:null};},from:table=>{const where={};let ascending,inserted=null;
+  const q={select(){return q;},eq(column,value){where[column]=value;return q;},limit(){return q;},order(column,options){ascending=options.ascending;return q;},
+   returns:async()=>{const rows=events.filter(event=>event.data.approvalId===where['data->>approvalId']&&event.data.reason===where['data->>reason']);return {data:(ascending?rows:rows.slice().reverse()).slice(0,1),error:null};},
+   maybeSingle:async()=>({data:{status:'blocked',details:'earlier'},error:null}),insert(row){inserted=row;return q;},update(){return q;},
+   then(ok){let error=null;if(inserted){if(events.some(event=>event.id===inserted.id))error={message:'duplicate key'};else events.push({...inserted,created_at:new Date(now).toISOString()});}return Promise.resolve({data:null,error}).then(ok);}};
+  assert.ok(['project_events','agent_tasks'].includes(table));return q;}};
+ const {creditPause,recordCreditPause}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db}})('@/lib/projects/delivery-impediments');
+ const actions={listWorkflowRuns:async query=>{assert.deepEqual([query.workflow_id,query.event,query.branch],['provider-credit-check.yml','workflow_dispatch','main']);return {data:{workflow_runs:runs}};},
+  listJobsForWorkflowRun:async()=>({data:{jobs:[{name:'check',conclusion:'success'},{name:'credit-available',conclusion:funded?'success':'skipped'}]}}),
+  createWorkflowDispatch:async input=>{dispatched.push(input);}};
+ const real=Date.now;Date.now=()=>now;
+ try{
+  const waits=vm.runInNewContext(code,{Date:{now:()=>now,parse:Date.parse},creditPause,recordCreditPause,github:()=>({actions})});
+  const look=()=>waits({id:'task',repository_full_name:'owner/repo'},'project','a1','credit_balance_exhausted');
+  runs=[{id:1,created_at:new Date(NOW-MINUTE).toISOString()}];funded=true;
+  assert.equal(await look(),true);assert.deepEqual([told.length,events.length,dispatched.length],[1,1,0]);assert.match(told[0].p_text,/no credit left.*saved.*by itself/s);
+  now+=MINUTE;assert.equal(await look(),true,'a look from before the refusal says nothing');assert.equal(dispatched.length,0);
+  now+=15*MINUTE;assert.equal(await look(),true);assert.deepEqual([told.length,events.length,dispatched.length],[1,2,1]);
+  now+=MINUTE;runs=[{id:2,created_at:new Date(now-30_000).toISOString()}];funded=false;
+  assert.equal(await look(),true);assert.deepEqual([events.length,dispatched.length],[2,1],'the next look has its time');
+  funded=true;assert.equal(await look(),false,'the account can pay again');assert.deepEqual([told.length,events.length,dispatched.length],[1,2,1]);
  }finally{Date.now=real;}
 });
 

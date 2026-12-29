@@ -1,0 +1,39 @@
+# Started by the delivery upkeep (lib/agents/development.ts) while a project is paused because the provider's account cannot
+# pay. The job `credit-available` succeeds only when it can again; without credit it is skipped, and the run does not fail.
+name: Katie provider credit check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: katie-provider-credit-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      available: ${{ steps.credit.outputs.available }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - id: credit
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: node scripts/benchmark/provider-credit-check.mjs
+  credit-available:
+    needs: check
+    if: needs.check.outputs.available == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo 'The coding work can go on.'

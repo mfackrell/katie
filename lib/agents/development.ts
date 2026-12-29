@@ -4,9 +4,9 @@ import {authenticateTask4aFailedRun,loadTask4aLinkedDiagnostics} from '../../scr
 import {encodeDeveloperHandoff,readDeveloperHandoff,classifyDeveloperDispatchAuthority,type DeveloperDispatchPayload} from '../../scripts/benchmark/developer-dispatch-contract.mjs';
 import type {LifecycleSnapshot,LifecycleOffer,LifecycleLive,DeliveryCapacity,DeliveryStoredProposal,DeliveryContinued,FirstRunBaseline,DispatchStop,GrantedRuns} from '@/lib/projects/lifecycle-owner-types';
 import deliveryPolicy from '@/config/delivery-policy.json';
-import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,databaseCode,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,impedimentText,fruitlessDispatchWait,samePosition,movedPosition,endsWithDeployment,DISPATCH_PAUSE_EVENT,RUN_EVIDENCE_PENDING,RELEASE_UNQUALIFIED,recordLifecycleImpediment,recordDispatchRefusal,recordDispatchPause,type SavedPosition} from '@/lib/projects/delivery-impediments';
+import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,databaseCode,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,impedimentText,fruitlessDispatchWait,samePosition,movedPosition,endsWithDeployment,DISPATCH_PAUSE_EVENT,RUN_EVIDENCE_PENDING,RELEASE_UNQUALIFIED,recordLifecycleImpediment,recordDispatchRefusal,recordDispatchPause,creditPause,recordCreditPause,type SavedPosition} from '@/lib/projects/delivery-impediments';
 import {announceLiveProposal,awaitsAnnouncement,type AnnouncementDb} from '@/lib/projects/proposal-announcement';
-import {deliveryUpkeepAction,firstRunCandidate,awaitsDispatchClaim,dispatchClaimedAt,claimedDispatchApproval,sizedByAnotherPolicy} from '@/lib/projects/delivery-upkeep';
+import {deliveryUpkeepAction,firstRunCandidate,awaitsDispatchClaim,dispatchClaimedAt,claimedDispatchApproval,creditStop,sizedByAnotherPolicy} from '@/lib/projects/delivery-upkeep';
 import {awaitsDecision,commitOnStandingAuthorization,projectStandingAuthorization,standingAuthorization,type StandingChecks,type StandingDb,type StandingRebuild} from '@/lib/projects/standing-authorization';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {encodeProviderExecutionHandoff,readProviderExecutionHandoff,providerExecutionRequestHash,type ProviderCheckpointRecovery} from '../../scripts/benchmark/provider-execution-handoff.mjs';
@@ -685,6 +685,26 @@ async function stoppedPosition(taskId:string):Promise<SavedPosition>{
   nextAction:text((at.lastCompleted as {adaptiveRepair?:{nextAction?:unknown}}|null|undefined)?.adaptiveRepair?.nextAction)};
 }
 
+// Whether a task whose latest run the provider refused for want of credit still waits. The account is looked at with one
+// tiny request of a workflow of its own, because only GitHub Actions holds the key of the coding runs. Without an answer
+// it waits; the next look follows the recorded time.
+const CREDIT_WORKFLOW='provider-credit-check.yml';
+async function creditStillMissing(task:{id:string;repository_full_name:string|null},projectId:string,approvalId:string,providerCode:string):Promise<boolean>{
+ const pause={taskId:task.id,projectId,approvalId,providerCode},held=await creditPause(projectId,approvalId);
+ if(!held){await recordCreditPause(pause,null);return true;}
+ const [owner,repo]=String(task.repository_full_name).split('/'),client=github();
+ const {data}=await client.actions.listWorkflowRuns({owner:owner,repo:repo,workflow_id:CREDIT_WORKFLOW,event:'workflow_dispatch',branch:'main',status:'success',per_page:1});
+ const run=data.workflow_runs[0];
+ if(run&&Date.parse(run.created_at)>=Date.parse(held.since)){
+  const jobs=await client.actions.listJobsForWorkflowRun({owner,repo,run_id:run.id,per_page:10});
+  if(jobs.data.jobs.some(job=>job.name==='credit-available'&&job.conclusion==='success'))return false;
+ }
+ if(Date.now()<Date.parse(held.nextAttemptAt))return true;
+ await recordCreditPause(pause,held);
+ await client.actions.createWorkflowDispatch({owner:owner,repo:repo,workflow_id:CREDIT_WORKFLOW,ref:'main',inputs:{}});
+ return true;
+}
+
 // Whether nothing was granted for an approval: it is unconsumed and no execution grant names it. Null when that
 // cannot be read: a failed read is no answer, and no answer is never "nothing was granted".
 async function approvalUngranted(approvalId:string):Promise<boolean|null>{
@@ -1011,7 +1031,10 @@ export async function maintainDeliveryAuthorizations(){
   if(task.status==='dispatching'&&!firstRunCandidate(task.external)&&(authority.revoked_at!==null||Date.parse(authority.deadline)>Date.now()||await coverage(authority)!==true))continue;
   // What follows a dispatch that left the task where it was waits longer each time in a row. The wait is recorded
   // once with the time of the next attempt, so that it can be told from a task nobody continues.
-  const ended=task.status==='blocked'?claimedDispatchApproval(task.external):null,wait=ended===null?0:await dispatchPause(task,authority.project_id);
+  const ended=task.status==='blocked'?claimedDispatchApproval(task.external):null,credit=ended===null?null:creditStop(task.external);
+  // An account that cannot pay refuses every run the same way: nothing is dispatched until it can, and then at once.
+  if(credit!==null&&await creditStillMissing(task,authority.project_id,ended!,credit).catch(error=>{console.warn('[Delivery upkeep] Provider credit could not be checked',error instanceof Error?error.message:'Unknown failure');return true;}))continue;
+  const wait=ended===null||credit!==null?0:await dispatchPause(task,authority.project_id);
   if(wait>0){
    if(Number.isFinite(wait))await recordDispatchPause({taskId:task.id,projectId:authority.project_id,approvalId:ended!,nextAttemptAt:new Date(Date.now()+wait).toISOString()});
    continue;

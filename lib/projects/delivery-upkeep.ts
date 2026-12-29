@@ -1,5 +1,6 @@
 import deliveryPolicy from '@/config/delivery-policy.json';
 import {deliveryPolicyDigest} from '../../scripts/benchmark/delivery-plan.mjs';
+import {creditStopCode} from '../../scripts/benchmark/native-run-policy.mjs';
 import type {LifecycleLive} from './lifecycle-owner-types';
 
 const COMMIT=/^[a-f0-9]{40}$/;
@@ -36,6 +37,11 @@ export function dispatchClaimedAt(external:unknown):number|null{
 export function claimedDispatchApproval(external:unknown):string|null{
  const saved=record(external);
  return saved&&typeof saved.developerApprovalId==='string'&&saved.developerApprovalId!==''&&typeof saved.developerDispatchSince==='string'?saved.developerApprovalId:null;
+}
+
+/** The provider's code when the latest run of a task stopped because the provider's account cannot pay; otherwise null (pure). */
+export function creditStop(external:unknown):string|null{
+ return creditStopCode(record(record(record(external)?.receipt)?.stopDetail)?.detail);
 }
 
 /** Whether a delivery plan was sized by another policy than the one this server runs (pure). A plan that names none is not judged. */

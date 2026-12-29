@@ -11,7 +11,8 @@ import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import vm from 'node:vm';
 import {createNativeHttpBridge,nativeRequestUnanswered} from '../scripts/benchmark/native-http-bridge.mjs';
-import {createNativePhaseBudget} from '../scripts/benchmark/native-run-policy.mjs';
+import {createNativePhaseBudget,classifyNativeStop,creditStopCode,creditStopDetail} from '../scripts/benchmark/native-run-policy.mjs';
+import {providerCredit} from '../scripts/benchmark/provider-credit-check.mjs';
 import {forwardAuthorizedModelRequest} from '../scripts/benchmark/authenticated-native-gateway.mjs';
 import {createNativeReasoningProvenance} from '../scripts/benchmark/native-request-admission.mjs';
 import {createResponsesProvider,patientFetch} from '../scripts/benchmark/native-provider-receipts.mjs';
@@ -395,6 +396,29 @@ test('after a request that the provider did not answer the round goes on with a 
  for(const [list,options] of [[[late,done],{}],[[status(400),done],{}],[[done,done],{recordReceipt:async()=>{throw Error('GATEWAY_LEDGER_RECEIPT_REJECTED');}}],[[status(503),done],{worker:null}]]){
   const seen=await run(list,options);assert.deepEqual([seen.status,seen.asked.length,seen.failures],[403,1,['upstream-uncertain']]);
  }
+});
+
+test('a request that the account cannot pay for is asked once, and the run stops as paused for credit',async()=>{
+ const patient={...NATIVE_WORKER,pauses:[0,0,0]},code='credit_balance_exhausted';
+ const failed=()=>new Response('event: response.failed\ndata: '+JSON.stringify({type:'response.failed',response:{id:'resp_failed',status:'failed',error:{code}}})+'\n\n',{status:200,headers:{'content-type':'text/event-stream'}});
+ const refused=error=>()=>new Response(JSON.stringify({error}),{status:429});
+ const run=async answer=>{let asked=0;const provider=createResponsesProvider({apiKey:'k'.repeat(40),pauses:patient.pauses,fetchImpl:async()=>{asked++;return answer();}});
+  const g=await gateway({worker:patient,provider});try{const {status}=await g.post(request);return {status,asked,failures:g.log.failures,reserved:g.log.reserved.length,settled:g.log.settled};}finally{await g.close();}};
+ for(const answer of [failed,refused({code}),refused({code:null,type:'insufficient_quota'})])
+  assert.deepEqual(await run(answer),{status:403,asked:1,failures:['provider-credit'],reserved:1,settled:[]},'asked once; its reservation stays');
+ // A provider that is only busy is still asked again.
+ assert.deepEqual([(await run(refused({code:'rate_limit_exceeded'}))).asked],[4]);
+ assert.equal(classifyNativeStop({error:Error('NATIVE_HOST_DENIED: native implementation failed; evidence retained'),gatewayFailure:'provider-credit'}),'infrastructure');
+ assert.equal(creditStopCode(creditStopDetail(code)),code);assert.equal(creditStopCode('NATIVE_HOST_DENIED: '+code),null);assert.equal(creditStopCode(creditStopDetail('server_error')),null);
+});
+
+test('the credit check keeps the work paused only on a refusal for want of credit or without an answer',async()=>{
+ const ask=answer=>providerCredit({apiKey:'k'.repeat(40),fetchImpl:async()=>answer()}),reply=(status,body)=>()=>new Response(JSON.stringify(body),{status});
+ assert.deepEqual(await ask(reply(200,{status:'incomplete',error:null})),{available:true,code:null});
+ assert.deepEqual(await ask(reply(429,{error:{code:'credit_balance_exhausted'}})),{available:false,code:'credit_balance_exhausted'});
+ assert.deepEqual(await ask(reply(200,{status:'failed',error:{code:'project_spend_limit_exceeded'}})),{available:false,code:'project_spend_limit_exceeded'});
+ for(const answer of [reply(503,{}),()=>{throw Error('offline');},()=>new Response('no json')])assert.deepEqual(await ask(answer),{available:false,code:'no_answer'});
+ for(const answer of [reply(404,{error:{code:'model_not_found'}}),reply(429,{error:{code:'rate_limit_exceeded'}})])assert.equal((await ask(answer)).available,true);
 });
 
 test('the call to the provider waits through silence, follows no redirect and ends with its signal',async()=>{
