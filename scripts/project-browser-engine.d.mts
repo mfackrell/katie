@@ -52,3 +52,4 @@ export type UnitResult=
  |{unit:AcceptanceUnit;status:'waiting';started:false};
 export type UnitOptions=Omit<BrowserOptions,'timeout'|'excused'>&{deadline:number;minStartMs?:number;controls?:Record<string,ControlEntry>;onUnit?:(result:UnitResult)=>Promise<void>|void;launchBrowser?:(options:BrowserOptions,deadline:number)=>Promise<unknown>};
 export function runAcceptanceUnits(contract:unknown,origin:string,units:readonly AcceptanceUnit[],options:UnitOptions):Promise<UnitResult[]>;
+export function clearDeadBrowsers(directory?:string,now?:number):string[];

@@ -182,3 +182,18 @@ test('a plan written for an owner request is refused without its complete defini
   assert.ok(requireDefinition({...plan, definitionOfDone: ticTacToe}, statements));
   assert.ok(requireDefinition(plan, statementsOf({})), 'a specification that began before there was a definition');
 });
+
+test('What a dead browser left on the server is cleared before the next one starts',async()=>{
+ const {clearDeadBrowsers}=await import('../scripts/project-browser-engine.mjs');
+ const {mkdtempSync,mkdirSync,writeFileSync,utimesSync,readdirSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+ const directory=mkdtempSync(join(tmpdir(),'dead-browsers-'));
+ try{
+  for(const name of['core.chromium.41','chromium','corelib.so'])writeFileSync(join(directory,name),'x');
+  for(const name of['playwright_chromiumdev_profile-old','playwright-artifacts-old','playwright_chromiumdev_profile-now','fonts']){mkdirSync(join(directory,name));writeFileSync(join(directory,name,'f'),'x');}
+  const before=new Date(Date.now()-20*60_000);
+  for(const name of['playwright_chromiumdev_profile-old','playwright-artifacts-old','fonts','chromium'])utimesSync(join(directory,name),before,before);
+  assert.deepEqual(clearDeadBrowsers(directory).sort(),['core.chromium.41','playwright-artifacts-old','playwright_chromiumdev_profile-old']);
+  assert.deepEqual(readdirSync(directory).sort(),['chromium','corelib.so','fonts','playwright_chromiumdev_profile-now']);
+ }finally{rmSync(directory,{recursive:true,force:true});}
+});
