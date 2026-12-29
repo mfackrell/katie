@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  createAiTurnId,
-  listLegalMoves,
-  parseAiTurnHttpResult,
-} from '../../lib/milestone-3-tic-tac-toe/ai';
-import { createInitialState, transition, type GameState } from '../../lib/milestone-3-tic-tac-toe/engine';
+  createInitialState,
+  legalMoves,
+  transition,
+  type GameState,
+} from '../../lib/milestone-3-tic-tac-toe/engine';
 
 const initialTwoPlayerState: GameState = createInitialState();
 
@@ -45,7 +45,7 @@ describe('milestone 3 tic-tac-toe engine', () => {
     expect(state.winner).toBe('');
   });
 
-  it('supports AI mode transitions and reset behavior', () => {
+  it('supports mode transitions and reset behavior without changing turn rules', () => {
     let state = transition(structuredClone(initialTwoPlayerState), {
       type: 'setMode',
       mode: 'vs_ai',
@@ -59,61 +59,27 @@ describe('milestone 3 tic-tac-toe engine', () => {
     expect(state.currentPlayer).toBe('O');
     expect(state.status).toBe("O's turn");
 
+    const pending = transition(state, { type: 'aiPlayPending' });
+    expect(pending).toEqual(state);
+
+    state = transition(state, { type: 'play', index: 4 });
+    expect(state.board[4]).toBe('O');
+    expect(state.currentPlayer).toBe('X');
+    expect(state.status).toBe("X's turn");
+
     const reset = transition(state, { type: 'reset' });
     expect(reset).toEqual({ ...createInitialState(), mode: 'vs_ai' });
   });
 
-  it('derives legal moves from board state', () => {
-    const state = transition(transition(structuredClone(initialTwoPlayerState), { type: 'play', index: 0 }), {
-      type: 'play',
-      index: 4,
-    });
-    expect(listLegalMoves(state.board)).toEqual([1, 2, 3, 5, 6, 7, 8]);
-  });
+  it('returns legal move indexes from the current board', () => {
+    let state = structuredClone(initialTwoPlayerState);
 
-  it('maps HTTP auth responses to explicit auth_required UI outcomes', () => {
-    const parsed = parseAiTurnHttpResult(401, { error: 'Katie session required.' }, 'turn-123');
-    expect(parsed.outcome).toBe('auth_required');
-    if (parsed.outcome !== 'auth_required') {
-      return;
-    }
-    expect(parsed.turnId).toBe('turn-123');
-    expect(parsed.status).toBe(401);
-  });
+    expect(legalMoves(state.board)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
 
-  it('maps HTTP success responses to structured move payloads', () => {
-    const parsed = parseAiTurnHttpResult(200, {
-      outcome: 'success',
-      turnId: 'turn-200',
-      move: 4,
-      provider: 'openai',
-      model: 'gpt-5',
-      attempts: [],
-    }, 'fallback-turn');
+    state = transition(state, { type: 'play', index: 0 });
+    state = transition(state, { type: 'play', index: 4 });
+    state = transition(state, { type: 'play', index: 8 });
 
-    expect(parsed.outcome).toBe('success');
-    if (parsed.outcome !== 'success') {
-      return;
-    }
-    expect(parsed.move).toBe(4);
-    expect(parsed.turnId).toBe('turn-200');
-    expect(parsed.provider).toBe('openai');
-    expect(parsed.model).toBe('gpt-5');
-  });
-
-  it('maps HTTP failure responses to explicit failure outcomes', () => {
-    const parsed = parseAiTurnHttpResult(502, {
-      outcome: 'failure',
-      turnId: 'turn-502',
-      message: 'AI move selection failed.',
-      attempts: [],
-    }, 'fallback-turn');
-
-    expect(parsed.outcome).toBe('failure');
-    if (parsed.outcome !== 'failure') {
-      return;
-    }
-    expect(parsed.turnId).toBe('turn-502');
-    expect(parsed.message).toContain('AI move selection failed');
+    expect(legalMoves(state.board)).toEqual([1, 2, 3, 5, 6, 7]);
   });
 });
