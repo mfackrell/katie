@@ -290,6 +290,42 @@ export async function recordDispatchPause(input:{taskId:string;projectId:string;
  }
 }
 
+const CREDIT_PAUSE='provider_credit';
+export type CreditPause={since:string;latestId:string;nextAttemptAt:string};
+const creditPauses=(projectId:string,approvalId:string,ascending:boolean)=>getSupabaseAdminClient().from('project_events').select('id,data,created_at')
+ .eq('project_id',projectId).eq('event',DISPATCH_PAUSE_EVENT).eq('data->>approvalId',approvalId).eq('data->>reason',CREDIT_PAUSE)
+ .order('created_at',{ascending}).limit(1).returns<{id:string;data:{nextAttemptAt:string};created_at:string}>();
+
+/** The pause of an approval whose run the provider refused for want of credit, or null. Throws when it cannot be read. */
+export async function creditPause(projectId:string,approvalId:string):Promise<CreditPause|null>{
+ const [first,latest]=await Promise.all([creditPauses(projectId,approvalId,true),creditPauses(projectId,approvalId,false)]);
+ if(first.error||latest.error)throw Error('Credit pause history unavailable');
+ return first.data?.[0]&&latest.data?.[0]?{since:first.data[0].created_at,latestId:latest.data[0].id,nextAttemptAt:latest.data[0].data.nextAttemptAt}:null;
+}
+
+/**
+ * Persists that a task waits because the provider's account cannot pay, and when the account is looked at next. The
+ * owner is told once, with the first record. Two passes at the same time write one record; the other one throws.
+ */
+export async function recordCreditPause(input:{taskId:string;projectId:string;approvalId:string;providerCode:string},held:CreditPause|null):Promise<void>{
+ const {taskId,projectId,approvalId,providerCode}=input,db=getSupabaseAdminClient(),text=creditPauseText(providerCode);
+ if(!held){
+  // The conversation holds one status message per project, so telling it twice leaves one message.
+  const told=await db.rpc('project_publish',{p_id:projectId,p_text:text});
+  if(told.error)throw Error(brief(databaseMessage(told.error),200));
+ }
+ const written=await db.from('project_events').insert({id:eventId([DISPATCH_PAUSE_EVENT,taskId,approvalId,'credit',held?.latestId??null]),project_id:projectId,event:DISPATCH_PAUSE_EVENT,
+  data:{taskId,approvalId,reason:CREDIT_PAUSE,providerCode,nextAttemptAt:new Date(Date.now()+retryDelaySeconds(1)*1000).toISOString()}});
+ if(written.error)throw Error(brief(databaseMessage(written.error),200));
+ await noteTaskDetail(taskId,text);
+}
+
+/** What the owner is told about a pause for want of credit. */
+export function creditPauseText(providerCode:string):string{
+ return 'Paused: OpenAI refuses the coding work because '+(/limit/.test(providerCode)?'a spending or usage limit of the account is reached':'the account has no credit left')+' ('+providerCode+'). '
+  +'Finished work is saved and nothing is tried again while this lasts. Katie looks at the account every '+Math.round(retryDelaySeconds(1)/60)+' minutes and goes on by itself from the saved work once OpenAI accepts requests again.';
+}
+
 /** Status prose for a recorded wait before the next dispatch. */
 export function pauseText(nextAttemptAt:string):string{
  return 'The latest runs in a row brought the work no further. The next attempt follows by itself after '+nextAttemptAt+'; saved work and authority are unchanged.';

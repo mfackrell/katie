@@ -2,6 +2,7 @@ import {assessmentVisualContent,type AssessmentVisualInput,type AssessmentVisual
 import {executiveChoices} from '@/lib/projects/organization';
 import {getAvailableProviders} from '@/lib/providers';
 import {COMPACT_GAME_INSTRUCTION} from '@/lib/projects/game-specification-transport';
+import {providerCreditExhausted} from '../../scripts/benchmark/native-run-policy.mjs';
 import {loadFullBenchmarkBinding} from '../../scripts/benchmark/full-project-gate.mjs';
 import {missionReviewFormat,type ReviewFormat} from './review-format';
 import {boundedModelSupported,rejectedBeforeInference} from '@/lib/orchestration/request-rejection';
@@ -55,11 +56,10 @@ function fullBenchmarkAccounting(claim:Claim,ordinary=false){
  };
 }
 export function isCreditExhaustion(error:unknown):boolean{
- const e=error as {status?:number;code?:string;error?:{code?:string;message?:string};message?:string}|null;
- const code=String(e?.code??e?.error?.code??'').toLowerCase();
+ const e=error as {status?:number;code?:string;error?:{code?:string;message?:string};message?:string;partial?:{providerErrorCode?:unknown}}|null;
+ const code=String(e?.code??e?.error?.code??e?.partial?.providerErrorCode??'').toLowerCase();
  const message=String(e?.message??e?.error?.message??'').toLowerCase();
- return (e?.status===429||code==='insufficient_quota'||code==='billing_hard_limit_reached')&&
-  (/credit|quota|balance|billing|insufficient/.test(message)||code==='insufficient_quota'||code==='billing_hard_limit_reached');
+ return providerCreditExhausted(code)||e?.status===429&&/credit|quota|balance|billing|insufficient/.test(message);
 }
 // Every stage and child mission routes against the active model registry. Only
 // an unchanged, draft-blind review-contract response may be reused; the worker
@@ -245,7 +245,7 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
    const incompleteReview=shouldFallbackIncompleteReview(claim.job.role,error);
    if(detail.startsWith('Mission state operation failed: ')||/allowance exhausted|no longer authorized|permission denied|Invalid tool|Unpermitted|tool arguments instead|execution time window/i.test(detail)||
       (error instanceof MissionModelFailure&&!truncated&&!incompleteReview&&
-       !['server_error','rate_limit_exceeded','insufficient_quota'].includes(String(error.partial.providerErrorCode))))throw error;
+       !(['server_error','rate_limit_exceeded'].includes(String(error.partial.providerErrorCode))||providerCreditExhausted(error.partial.providerErrorCode))))throw error;
    if(!emptyTruncation&&(await orchestrationFailure(choice,error)==='provider'||isCreditExhaustion(error)))failedProviders.add(choice.provider.name);
    console.warn('[Missions] Model attempt failed; trying next eligible provider',{jobId:claim.job.id,provider:choice.provider.name,model:choice.modelId,error:detail.slice(0,350)});
   }

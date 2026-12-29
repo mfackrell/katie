@@ -238,6 +238,18 @@ export function nativeStop({kind,phase,detail,verification},policy=NATIVE_RUN_PO
  }
  return stop;
 }
+// The provider's codes for an account that cannot pay for a request: its credit is used up, or a spending or usage limit
+// is reached. Nothing is generated, and asking again gives the same answer until somebody changes the account.
+const CREDIT_CODES=new Set(['credit_balance_exhausted','insufficient_quota','billing_hard_limit_reached',
+ 'organization_spend_limit_exceeded','project_spend_limit_exceeded','api_key_spend_limit_exceeded','organization_usage_limit_exceeded']);
+export const providerCreditExhausted=code=>CREDIT_CODES.has(code);
+// The stop of such a run says so in its detail. It is an infrastructure stop: the plan goes on from the checkpoint.
+const CREDIT_STOP='NATIVE_PROVIDER_CREDIT_EXHAUSTED: ';
+export const creditStopDetail=code=>CREDIT_STOP+code;
+export function creditStopCode(detail){
+ const code=typeof detail==='string'&&detail.startsWith(CREDIT_STOP)?detail.slice(CREDIT_STOP.length):null;
+ return providerCreditExhausted(code)?code:null;
+}
 // The database itself answers that the capacity function does not exist
 // (PostgreSQL undefined_function, or the REST layer's function-not-found): a
 // schema from before delivery plans. No other failure is evidence of that.
@@ -261,7 +273,7 @@ export function classifyNativeStop({error,gatewayFailure=null}={}){
  if(/^NATIVE_CAPACITY_NOT_GUARANTEED\b/.test(message))return 'capacity_not_guaranteed';
  if(gatewayFailure==='deadline'||/^NATIVE_RUN_TIME_EXHAUSTED\b/.test(message))return 'run_time_exhausted';
  if(['authorization','host-stop','admission','request-schema'].includes(gatewayFailure))return 'scope_or_authority';
- if(['upstream-uncertain','gateway-failure','authority-unreadable'].includes(gatewayFailure))return 'infrastructure';
+ if(['upstream-uncertain','provider-credit','gateway-failure','authority-unreadable'].includes(gatewayFailure))return 'infrastructure';
  if(/NATIVE_PROJECT_SCOPE_FAILED|NATIVE_WIP_CHECKPOINT_DENIED|NATIVE_WIP_RECOVERY_DENIED|NATIVE_REVIEW_CANDIDATE_MISMATCH|NATIVE_RECOVERY_|NATIVE_SCOPE_OR_AUTHORITY_STOPPED|protected Git commit ancestry|review candidate changed|authority stopped or expired|grant stopped or expired/.test(message))return 'scope_or_authority';
  if(/NATIVE_VERIFICATION_INFRASTRUCTURE|NATIVE_INFRASTRUCTURE_FAILED|deterministic verification infrastructure failed|deterministic verification interrupted|NATIVE_VISUAL_CAPTURE_REQUIRED_BEFORE_REVIEW|missing independent|invalid independent review|NATIVE_REVIEW_INVALID|NATIVE_LINKED_RECEIPT_NOT_RECONCILED|authoritative reconciliation of pending provider charges/.test(message))return 'infrastructure';
  if(/^NATIVE_HOST_DENIED: native (?:implementation|repair|review|final-review) failed; evidence retained$/.test(message))return 'infrastructure';

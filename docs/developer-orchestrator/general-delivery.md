@@ -679,6 +679,16 @@ another commit than the claimed release, or the run stops before it receives its
   created adds no wait: its loss was found only after `upkeep.lostDispatchSeconds`. Each wait is recorded once with
   the time of the next attempt (event `developer_native_dispatch_paused`) and stated in the task's detail. A history
   that cannot be read decides nothing: the pass leaves the task alone.
+- An account that cannot pay ends every run the same way. When the provider names that cause (`providerCreditExhausted`
+  in scripts/benchmark/native-run-policy.mjs: credit used up, or a spending or usage limit reached), the run asks
+  nothing again: its one request keeps its reservation like every request of unknown use, the checkpoint is saved, and
+  the stop says `NATIVE_PROVIDER_CREDIT_EXHAUSTED` with the provider's code. The upkeep then pauses the task
+  (`creditStillMissing` in lib/agents/development.ts): it tells the owner once in the project's conversation, dispatches
+  no run, and every `upkeep.proposalRetrySeconds` starts the workflow `provider-credit-check.yml`, which asks the
+  provider for one tiny answer with the key of the coding runs, because a free token count succeeds without credit.
+  Each look is recorded (`developer_native_dispatch_paused`, reason `provider_credit`); while they go on, the step stays
+  the upkeep's (`project_delivery_step_owed`). As soon as the provider accepts the request, the plan's next run follows
+  from the checkpoint, without a further wait. Limits, ledgers and the number of runs stay as they were.
 - The dispatcher makes the check for every live approval of a delivery plan it reads. The upkeep makes it for every
   claimed dispatch of an active development project, so a dispatch whose approval lapsed is found as well. It makes
   at most `upkeep.maxActionsPerPass` repository checks per pass and takes the claimed dispatches in rotation, so one

@@ -201,6 +201,9 @@ test('the wait ends when only the manager can decide, after eight hours of failu
     ['a planned pause', {age: 9 * HOUR}, [[{nextAttemptAt: new Date(Date.now() + 5 * HOUR * 1000).toISOString()}, 9 * HOUR, 'developer_native_dispatch_paused']], true],
     ['a planned pause that ended long ago', {age: 9 * HOUR}, [[{nextAttemptAt: new Date(Date.now() - 3 * HOUR * 1000).toISOString()}, 9 * HOUR, 'developer_native_dispatch_paused']], false],
     ['a pause with an unreadable end', {age: 9 * HOUR}, [[{nextAttemptAt: 'tomorrow'}, 1, 'developer_native_dispatch_paused']], false],
+    // Without credit no manager can decide anything, however long it lasts and whatever failed before.
+    ['a pause for want of credit', {age: 30 * HOUR}, [[{reason: 'proposal_failed', handOver: true, retryAfterSeconds: 900}, 29 * HOUR], [{reason: 'provider_credit', nextAttemptAt: new Date(Date.now() + 10 * MINUTE * 1000).toISOString()}, 5 * MINUTE, 'developer_native_dispatch_paused']], true],
+    ['a pause for want of credit that nobody looks after', {age: 30 * HOUR}, [[{reason: 'provider_credit', nextAttemptAt: new Date(Date.now() - 3 * HOUR * 1000).toISOString()}, 3 * HOUR, 'developer_native_dispatch_paused']], false],
     // Failures for another reason than a missing deployment.
     ['failures of almost eight hours', {age: 8 * HOUR}, [[{reason: 'proposal_failed', retryAfterSeconds: 900}, 8 * HOUR - MINUTE], [{reason: 'proposal_failed', retryAfterSeconds: 6 * HOUR}, HOUR]], true],
     ['failures of more than eight hours', {age: 9 * HOUR}, [[{reason: 'proposal_failed', retryAfterSeconds: 900}, 8 * HOUR + MINUTE], [{reason: 'proposal_failed', retryAfterSeconds: 6 * HOUR}, HOUR]], false],
@@ -216,6 +219,9 @@ test('the wait ends when only the manager can decide, after eight hours of failu
     ['entries from before the newest approval', {ageSeconds: HOUR}, [[{reason: 'plan_input_invalid', handOver: true}, 2 * HOUR], [{reason: 'proposal_failed'}, 9 * HOUR]], true],
     ['entries of another task', {}, [[{reason: 'plan_input_invalid', handOver: true, taskId: id()}, 1]], true],
   ];
+  // The function as it applies today. Whether a task holds a record is decided by a migration of its own.
+  await db.query('create function developer_task_without_record(uuid) returns boolean language sql stable as $$select false$$');
+  await applyMigration(db, '20261229140000_credit_pause.sql');
   for (const [what, options, notes, expected] of cases) {
     const p = await stopped({ageSeconds: 40 * HOUR, ...options});
     for (const [data, seconds, event] of notes) await note(p, data, seconds, event);

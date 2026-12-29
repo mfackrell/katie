@@ -3,6 +3,7 @@ import {createServer} from 'node:http';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {forwardAuthorizedModelRequest} from './authenticated-native-gateway.mjs';
 import {assertNativeRequestTools,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE,NATIVE_OUTPUT_LEFT_OUT_NOTICE} from './shared-native-policy.mjs';
+import {providerCreditExhausted} from './native-run-policy.mjs';
 import {NATIVE_CONVERSATION_FULL_NEW_SESSION} from './shared-native-phase.mjs';
 export {NATIVE_ROUND_END_NOTICE};
 
@@ -16,7 +17,7 @@ export function nativeGatewayFailureClass(error){
  if(['GATEWAY_ADMISSION_DENIED','GATEWAY_REQUEST_EXCEEDS_GRANT','GATEWAY_OUTPUT_LIMIT_DENIED'].includes(code))return 'admission';
  if(code==='GATEWAY_PHASE_BUDGET_EXHAUSTED')return 'plan-exhausted';
  if(code==='GATEWAY_UNBOUNDED_INPUT_DENIED'||code==='BODY_TOO_LARGE'||error instanceof SyntaxError)return 'request-schema';
- if(code==='GATEWAY_UPSTREAM_UNCERTAIN')return 'upstream-uncertain';
+ if(code==='GATEWAY_UPSTREAM_UNCERTAIN')return providerCreditExhausted(error.cause?.providerCode)?'provider-credit':'upstream-uncertain';
  return 'gateway-failure';
 }
 // A writing round that has used its model requests ends like any finished turn. The bridge
@@ -37,9 +38,11 @@ export function nativeNoticeReply(model,text,name,inputTokens=0){
 }
 // The provider answered with a server error, or its answer broke off. What such a request used is unknown, so it keeps its
 // reservation and is never sent again. The same holds when the database did not answer a reservation; when it did not say
-// whether the grant is live, nothing was asked yet. A reply that took too long and a run that was stopped are not meant here.
+// whether the grant is live, nothing was asked yet. A reply that took too long and a run that was stopped are not meant here,
+// nor is an account that cannot pay: it gives the same answer to every new request.
 export function nativeRequestUnanswered(error){
  const asked=error?.message==='GATEWAY_UPSTREAM_UNCERTAIN',cause=asked?error.cause:error;
+ if(providerCreditExhausted(cause?.providerCode))return false;
  return /^GATEWAY_(?:PROVIDER_HTTP_5\d\d|AUTHORITATIVE_RECEIPT_MISSING|AUTHORITY_UNREADABLE|RESERVATION_UNANSWERED)$/.test(cause?.message)||asked&&typeof cause?.code==='string'&&/^E(?!RR_)[A-Z_]+$/.test(cause.code);
 }
 // A request without tools is the SDK's own: it asks for a summary of a long conversation, and whatever answers it is all
@@ -144,7 +147,7 @@ export function createNativeHttpBridge({db,grantToken,trialId,executionEpoch,
    if(error?.message==='GATEWAY_PHASE_BUDGET_EXHAUSTED'&&body?.stream===true&&roundEnd()===true)return notice(nativeRoundEndReply(body.model),'NATIVE_GATEWAY_ROUND_END');
    // Refused before anything was reserved: the conversation is larger than one request may be.
    if(worker&&body?.stream===true&&tooLong(error))return notice(asksForSummary(body)?nativeTooLongReply(body.model):nativeNoticeReply(body.model,NATIVE_CONVERSATION_FULL_NOTICE,'conversation_full'),'NATIVE_GATEWAY_CONVERSATION_FULL');
-   onFailure(nativeGatewayFailureClass(error));
+   onFailure(nativeGatewayFailureClass(error),error.cause?.providerCode);
    if(process.env.KATIE_BENCHMARK_GATEWAY_DIAGNOSTICS==='enabled'){
     const code=String(error?.message||'UNKNOWN');
     if(/^NATIVE_|^GATEWAY_/.test(code))console.error('NATIVE_GATEWAY_DENIAL_CODE',code.slice(0,120),error.cause?.providerCode??'');

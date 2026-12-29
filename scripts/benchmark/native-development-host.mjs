@@ -9,7 +9,7 @@ import {validateProviderFinalReviewHistory} from './provider-execution-recovery.
 import {readOrdinaryNativeAuthority,readOrdinaryLifecycleCapacity,classifyTask4aRecoveryHistory} from './ordinary-native-authority.mjs';
 import {readNativeLifecycleCapacity} from './native-capacity-forecast.mjs';
 import {executeNativeDevelopmentLifecycle,nativeProgressIdentity,compactNativeLifecycle} from './native-development-lifecycle.mjs';
-import {readNativeDeliveryPlan,createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopError,classifyNativeStop,nativeCapacityFunctionAbsent,NATIVE_RUN_POLICY} from './native-run-policy.mjs';
+import {readNativeDeliveryPlan,createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopError,classifyNativeStop,creditStopDetail,nativeCapacityFunctionAbsent,NATIVE_RUN_POLICY} from './native-run-policy.mjs';
 import {readVerificationResult,boundVerificationResult,verificationInconclusive,verificationStopSummary,verificationLogTail} from './native-verification-summary.mjs';
 import {createTask4aFailedVerifierCapability,createTask4aVerificationFirstCapability,recoveryCompletedEvidence,recoveryRefs,recordedRefs,unrecordedRunStart,loadRecoveryDiagnostics,loadRetainedOrdinaryRecoveryDiagnostics,validateRecoveryRecords,prepareRecovery,continueEarlierAttempt,githubRecoveryReader} from './native-wip-recovery.mjs';
 import {checkpointEvidenceStore} from './native-checkpoint-evidence.mjs';
@@ -561,7 +561,7 @@ const providerAbort=providerExecution?new AbortController():null;
 // How the worker of a run under a delivery plan works; every other run keeps the plain session.
 const worker=planGated&&!forecastRules?NATIVE_WORKER:null;
 const upstream=createResponsesProvider({apiKey:providerKey,usageOptional:providerExecution,signal:providerAbort?.signal,...(worker?{replySeconds:worker.replySeconds,pauses:worker.pauses,fetchImpl:patientFetch}:{})});
-let gatewayFailure=null,capacityPhase=null,capacityReceipts=[];
+let gatewayFailure=null,creditCode=null,capacityPhase=null,capacityReceipts=[];
 const recordProviderRequest=async ({id,operation,hash},receipt)=>{
  const {data,error}=await db.rpc('project_provider_request',{p_job:providerRun.p_task,p_attempt:providerRun.p_run,p_scope:providerRun.p_scope,
   p_request:id,p_operation:operation,p_hash:hash,...(receipt?{p_receipt:receipt}:{})});
@@ -603,7 +603,7 @@ const runDeadline=deliveryBounds?createNativeRunDeadline({startedAt:runStartedAt
 let stopPhase='implementation';
 const server=createNativeHttpBridge({
  beforeRequest:preserveWip,phaseBudget,worker,
- onFailure:classification=>{gatewayFailure??=classification;},
+ onFailure:(classification,providerCode)=>{if(gatewayFailure===null&&classification==='provider-credit')creditCode=providerCode;gatewayFailure??=classification;},
  // A writing round of a delivery plan that reaches its call or token cap ends as a finished
  // turn; reviews and runs without a plan keep the stop.
  roundEnd:()=>planGated&&!forecastRules&&['implementation','repair'].includes(capacityPhase),
@@ -886,7 +886,7 @@ try{
  diagnostics.failure=sanitizeEvidence(error.message,diagnosticSecrets);
  // Every blocked end carries one typed stop: kind, phase, whether the system may continue it, and the verifier summary.
  try{
-  diagnostics.stop=nativeStop({kind:classifyNativeStop({error,gatewayFailure}),phase:error?.nativeStop?.phase??stopPhase,detail:diagnostics.failure,
+  diagnostics.stop=nativeStop({kind:classifyNativeStop({error,gatewayFailure}),phase:error?.nativeStop?.phase??stopPhase,detail:creditCode?creditStopDetail(creditCode):diagnostics.failure,
    verification:verificationStopSummary(diagnostics.lifecycleEvidence?.verification)});
   saveDiagnostics();
   console.log('NATIVE_RUN_STOP='+JSON.stringify({kind:diagnostics.stop.kind,phase:diagnostics.stop.phase,continuable:diagnostics.stop.continuable}));
