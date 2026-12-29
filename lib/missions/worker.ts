@@ -12,7 +12,7 @@ import {GAME_RULE_CATEGORIES} from '../../scripts/project-game-rules.mjs';
 import {COMPACT_GAME_INSTRUCTION,validateGameSpecificationResponse,compactValidatedGameSpecification,specificationTextHash} from '@/lib/projects/game-specification-transport';
 import {GAME_SPECIFICATION_FORMAT} from '@/lib/projects/game-specification-format';
 import {gameCoverageRepair} from '@/lib/projects/game-coverage-repair.mjs';
-import {validateProjectPlan,projectPlanSchema,specificationView,canonical,digest,singleIncrement,type ProjectPlan} from '@/lib/projects/contract';
+import {validateProjectPlan,requireDefinition,statementsOf,projectPlanSchema,specificationView,canonical,digest,singleIncrement,type ProjectPlan} from '@/lib/projects/contract';
 import {StartCapacityUnavailable,planCapacityOfProject,startCapacityDetail,startCapacityFeedback,START_CAPACITY_PREFIX,type StartCapacity} from '@/lib/projects/start-capacity';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {approvedPlan,getDevelopmentProjectContext,acceptanceBinding,projectRpc,projectRuns} from '@/lib/projects/store';
@@ -121,6 +121,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
  const validatedDraft=(draft:string)=>{
   const plan=specificationV2?validateGameSpecificationResponse(draft):validateProjectPlan(parseJSON(draft));
   if(gamePlan&&!plan.game)throw Error('Game specification requires source-grounded rules, a pure engine and registered acceptance');
+  requireDefinition(plan,statementsOf(mission.project_evidence));
   // The plan of a covered project has one increment. Its reviewer reads it in the form in which it is saved.
   return lineage?singleIncrement(plan):plan;
  };
@@ -147,7 +148,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
  const draftSizes=()=>(job.result?.startCapacity as StartCapacity|undefined)?.checks;
  // Its writer starts from the last version. An answer of this assignment that is no version at all does not take its place.
  if(job.role==='compose'&&lineage?.previous&&!isPlanVersion(job.result?.rejectedSpecification)){
-  const {rejectedSpecification:_answer,...rest}=job.result??{};let validation=planValidation(lineage.previous,gamePlan),capacity:StartCapacity|null=null;
+  const {rejectedSpecification:_answer,...rest}=job.result??{};let validation=planValidation(lineage.previous,gamePlan,statementsOf(mission.project_evidence)),capacity:StartCapacity|null=null;
   void _answer;
   // A valid version may lack only room. Then its writer starts from the measured numbers.
   if(!validation){capacity=await draftCapacity(lineage.previous,validateProjectPlan(parseJSON(lineage.previous)));if(capacity&&!capacity.fits)validation=startCapacityFeedback(capacity);}
@@ -175,7 +176,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
  const priorSpecification=completed.find(j=>j.job_key==='compose')?.result?.text;
  const specificationPatchBase=specificationV2&&['compose','revise'].includes(job.role)?(typeof job.result?.rejectedSpecification==='string'?job.result.rejectedSpecification:job.role==='revise'&&typeof priorSpecification==='string'?compactValidatedGameSpecification(priorSpecification):undefined):undefined;
  if(specificationPatchBase)job.payload={...job.payload,specificationPatchBaseHash:specificationTextHash(specificationPatchBase)};
- const rejectedDraft=repair(),rejectedText=lineage&&!rejectedDraft&&typeof job.result?.rejectedSpecification==='string'?rejectedVersion(job.result.rejectedSpecification,gamePlan):undefined;
+ const rejectedDraft=repair(),rejectedText=lineage&&!rejectedDraft&&typeof job.result?.rejectedSpecification==='string'?rejectedVersion(job.result.rejectedSpecification,gamePlan,statementsOf(mission.project_evidence)):undefined;
  const coverageRepair=rejectedDraft?.specification&&typeof job.result?.rejectedSpecification==='string'?gameCoverageRepair(projectPlanSchema.parse(parseJSON(job.result.rejectedSpecification))):null;
  const originalPatchBase=completed.find(j=>j.job_key==='compose')?.result?.text;
  let patchContinuation:ReturnType<typeof recoverMissionRevisionPrefix>|undefined;
@@ -267,7 +268,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
          if(prior.mission.project_id!==mission.project_id||prior.mission.project_kind!=='specification'||typeof source?.result?.text!=='string')throw Error('Checkpoint source does not belong to this project');
          text=source.result.text;
        }
-       candidate=validateProjectPlan(parseJSON(text));
+       candidate=requireDefinition(validateProjectPlan(parseJSON(text)),statementsOf(mission.project_evidence));
        if((mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game'&&!candidate.game)throw Error('Game checkpoint is missing its game contract');
        if(checkpoint.fullSpecificationHash&&digest(candidate)!==checkpoint.fullSpecificationHash)throw Error('Checkpoint content hash changed');
      }catch(error){throw new MissionModelFailure('Saved specification checkpoint no longer validates; regeneration is not authorized.',{checkpointInvalid:true,sourceCheckpoint:checkpoint,validation:error instanceof Error?error.message:String(error)});}

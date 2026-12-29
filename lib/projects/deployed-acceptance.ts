@@ -18,7 +18,7 @@ export const DEPLOYED_ACCEPTANCE_POLICY = Object.freeze({
 export type DeployedAcceptancePolicy = typeof DEPLOYED_ACCEPTANCE_POLICY;
 
 /** Callers of deployed acceptance; open set (the store accepts any lower-case identifier). */
-export type AcceptancePurpose = 'browser_check' | 'assessment_visual' | 'release_preview' | 'release_production';
+export type AcceptancePurpose = 'browser_check' | 'assessment_visual' | 'release_preview' | 'release_production' | 'release_live';
 export type AcceptanceBinding = {projectId: string; purpose: AcceptancePurpose; headSha: string; deploymentId: number; statusId: number;
   contractHash: string; engineVersion: string};
 export type StoredUnit = {unit: string; status: 'complete' | 'inconclusive'; attempts: number; reason: string | null; detail: string | null;

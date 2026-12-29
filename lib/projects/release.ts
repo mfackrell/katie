@@ -34,8 +34,9 @@
 // verified. A request, a build status or a deployment record is never taken as
 // that proof.
 //
-// A release failure is typed and terminal for the release; it never changes
-// the project's completed status or its verified evidence. Nothing in this
+// A release failure is typed and terminal for the release. It leaves the
+// project's verified evidence as it is; only a product failure found on
+// production returns the project to its repair (project_release_return). Nothing in this
 // file names a project, a task, an issue or a path of one particular project.
 import {createHash, randomBytes} from 'node:crypto';
 import {Octokit} from '@octokit/rest';
@@ -44,6 +45,8 @@ import {completionJson, immutablePreviewUrl} from '@/lib/agents/development';
 import {advanceDeployedPreview, advanceDeployedProduction, verifyDeployedPreview, PreviewAccessUnavailable, type DeployedProgress} from '@/lib/projects/preview';
 import {databaseAcceptanceStore, DEPLOYED_ACCEPTANCE_POLICY} from './deployed-acceptance';
 import {digest} from './contract';
+import type {DefinitionOfDone} from './definition-of-done';
+import {advanceLiveChecks, ownerCheckSession, type LiveProgress} from './live-verification';
 import {
   projectReleaseClosure, projectReleaseIssueComment, projectReleaseProductionRequest, projectReleaseStarted, projectReleaseStopped,
   projectReleaseWaiting, type ProjectReleaseFacts,
@@ -64,7 +67,7 @@ export type ReleaseRow = {
   qualification_run_id: number | null; qualification_conclusion: string | null;
   merge_sha: string | null; migration_run_id: number | null;
   production_url: string | null; production_commit: string | null;
-  live_acceptance: {url?: string; checkedAt?: string; checks?: unknown[]} | null; acceptance_attempts: number;
+  live_acceptance: {url?: string; checkedAt?: string; checks?: unknown[]; definition?: {live?: {name: string}[]}} | null; acceptance_attempts: number;
   impediment: {kind?: string; state?: string; key?: string} | null;
   issue_comment_id: number | null; issue_closed_at: string | null; published_at: string | null; closed_at: string | null;
   lease: string; state_since: string; qualifying_at: string | null; merging_at: string | null; awaiting_production_at: string | null;
@@ -135,6 +138,10 @@ export type ReleaseDeps = {
     Promise<Acceptance | AcceptanceProgress>;
   /** The same acceptance against the configured production origin. */
   liveAcceptance: (target: {origin: string; headSha: string}, contract: Contract, projectId: string) => Promise<Acceptance | AcceptanceProgress>;
+  /** The owner's current definition of done, or null when none was recorded. */
+  definition(projectId: string): Promise<{definition: DefinitionOfDone; hash: string} | null>;
+  /** One tick of its live checks on the running production. */
+  liveChecks(target: {origin: string; headSha: string}, definition: DefinitionOfDone, hash: string, projectId: string): Promise<LiveProgress>;
   archiveJson(zip: Buffer, entryName: string): unknown;
   immutableUrl(raw: unknown): string | null;
   /** Requests the production build of the default-branch head through the configured deploy hook. It never throws: a
@@ -216,7 +223,8 @@ class Ctx {
     return {name: p?.spec?.name ?? 'project ' + r.project_id, repository: r.repository, issueNumber: r.issue_number, verifiedSha: r.verified_sha,
       prNumber: r.pr_number, mergeSha: r.merge_sha, qualificationRunId: r.qualification_run_id, migrationRunId: r.migration_run_id,
       productionUrl: r.production_url, liveUrl: r.live_acceptance?.url ?? null, liveChecks: r.live_acceptance?.checks?.length ?? null,
-      checkedAt: r.live_acceptance?.checkedAt ?? null, productionCommit: r.production_commit};
+      checkedAt: r.live_acceptance?.checkedAt ?? null, productionCommit: r.production_commit,
+      proven: r.live_acceptance?.definition?.live?.map(check => check.name) ?? null};
   }
   async transition(to: ReleaseState, evidence: Record<string, unknown>, text: string | null = null) {
     this.row = {...await this.deps.rpc<ReleaseRow>('project_release_transition',
@@ -530,11 +538,26 @@ async function accept(ctx: Ctx, on: 'preview' | 'production', headSha: string, u
     return 0;
   }
   const failures = result.checks.filter(check => !check.passed).map(check => (check.name + ': ' + check.detail).slice(0, 600)).slice(0, 12);
+  if (on === 'production') return productFailure(ctx, result, url, headSha, failures);
   await ctx.record('acceptance_attempt', {headSha, url, failures});
   if (ctx.row.acceptance_attempts >= ctx.policy.maxAcceptanceAttempts)
-    return ctx.fail(on === 'preview' ? 'preview_acceptance_failed' : 'live_acceptance_failed', {url, headSha, attempts: ctx.row.acceptance_attempts, failures},
+    return ctx.fail('preview_acceptance_failed', {url, headSha, attempts: ctx.row.acceptance_attempts, failures},
       `The approved deployed acceptance failed ${ctx.row.acceptance_attempts} times against ${url}: ${failures.slice(0, 3).join('; ')}`);
   return ctx.policy.pollSeconds.acceptanceRetry;
+}
+
+// The live product does not do what was asked. Every failed result was confirmed (a live check runs twice), so the project
+// returns to the repair of its accepted package; the second failure of the same outcome is the owner's to know.
+async function productFailure(ctx: Ctx, result: Acceptance, url: string, headSha: string, failures: string[]): Promise<number> {
+  const evidence = {url, headSha, failures, findings: failures, acceptance: result};
+  let answer: {returned?: boolean; limit?: string; unmet?: string[]} | null = null;
+  try { answer = await ctx.deps.rpc('project_release_return', {p_id: ctx.row.id, p_lease: ctx.row.lease, p_evidence: evidence}); }
+  // A failed check that no outcome names has no outcome to repair; it is reported as before.
+  catch (error) { if (stateCode(error) !== 'PROJECT_RELEASE_EVIDENCE_INVALID') throw error; }
+  if (answer?.returned) { ctx.row = {...ctx.row, state: 'failed'}; return 0; }
+  return ctx.fail('live_acceptance_failed', {...evidence, unmet: answer?.unmet ?? [], limit: answer?.limit ?? null},
+    (answer?.limit === 'repeated' ? 'The same outcome failed on production again after its repair, so no further attempt was started. ' : '')
+      + `The live product at ${url} does not pass: ${failures.slice(0, 3).join('; ')}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1143,8 +1166,27 @@ async function liveVerifying(ctx: Ctx): Promise<number> {
     return ctx.fail('production_changed', {recordedCommit: r.production_commit, runtimeCommit: ctx.deps.env.VERCEL_GIT_COMMIT_SHA ?? null,
       recordedUrl: r.production_url, origin}, 'Production changed while its live acceptance was pending; the operator can retry the release to verify the current production.');
   const project = await ctx.project(), contract = project.spec!.finalContract, url = new URL(contract.path, origin + '/').href;
-  return accept(ctx, 'production', r.production_commit!, url,
-    () => ctx.deps.liveAcceptance({origin, headSha: r.production_commit!}, contract, project.id), acceptance => ({acceptance}));
+  const defined = await ctx.deps.definition(project.id), target = {origin, headSha: r.production_commit!};
+  if (!defined) {
+    await ctx.impediment(DEFINITION_MISSING, 'No definition of done is recorded for this project, so nothing can prove that it delivers what was asked.',
+      'Record the definition of done of the original request (project_definition_amend); the release then verifies it on production.');
+    return ctx.policy.pollSeconds.productionSlow;
+  }
+  let ask = false;
+  const delay = await accept(ctx, 'production', target.headSha, url, async () => {
+    const acceptance = await ctx.deps.liveAcceptance(target, contract, project.id);
+    if (progressOf(acceptance) || !(acceptance as Acceptance).passed) return acceptance;
+    const live = await ctx.deps.liveChecks(target, defined.definition, defined.hash, project.id);
+    if (live.state === 'needs_owner') { ask = true; return {state: 'pending', reason: null, detail: 'waiting for the owner'}; }
+    if (live.state !== 'complete') return live;
+    const {passed, checks} = acceptance as Acceptance, proof = live.result.live;
+    return {...acceptance as Acceptance, definition: live.result, passed: passed && proof.every(check => check.passed),
+      checks: [...checks, ...proof.map(({name, passed, detail}) => ({name, passed, detail}))]};
+  }, acceptance => ({acceptance}));
+  if (!ask) return delay;
+  await ctx.impediment(OWNER_PERMISSION, 'What remains to be verified works only for you as the signed-in owner.',
+    'Allow Katie to sign in as you for these checks. Until then the project stays in production verification.');
+  return ctx.policy.pollSeconds.productionSlow;
 }
 
 // Released: record the evidence on the originating issue, close it, report to the conversation, stop.
@@ -1183,6 +1225,8 @@ async function closing(ctx: Ctx): Promise<number> {
   return 0;
 }
 
+// Waits for a definition or for the owner's answer; time does not end them.
+const OWNER_PERMISSION = 'owner_permission_needed', DEFINITION_MISSING = 'definition_missing';
 const steps: Record<Exclude<ReleaseState, 'failed'>, (ctx: Ctx) => Promise<number>> = {
   requested, integrating, qualifying, preview_verified: previewVerified, merging, merged, awaiting_production: awaitingProduction,
   live_verifying: liveVerifying, released: closing,
@@ -1211,7 +1255,7 @@ export async function advanceProjectRelease(deps: ReleaseDeps): Promise<ReleaseT
   let delay = deps.policy.pollSeconds.error, action = 'advanced';
   try {
     const waited = elapsed(claimed.state_since, deps.now());
-    const limit = state === 'released' ? null : state === 'awaiting_production' ? deps.policy.production.timeoutSeconds : deps.policy.timeoutSeconds[state];
+    const limit = state === 'released' || [OWNER_PERMISSION, DEFINITION_MISSING].includes(claimed.impediment?.kind ?? '') ? null : state === 'awaiting_production' ? deps.policy.production.timeoutSeconds : deps.policy.timeoutSeconds[state];
     if (limit !== null && waited > limit) {
       // A state that does not move is a typed stop, never a silent loop.
       delay = await ctx.fail(timeoutReason(claimed), {state, seconds: Math.round(waited), limitSeconds: limit},
@@ -1272,6 +1316,14 @@ export function projectReleaseDeps(startedAt: number): ReleaseDeps {
       {store: acceptanceStore(), deadline: startedAt + RELEASE_POLICY.acceptanceStartBudgetMs + DEPLOYED_ACCEPTANCE_POLICY.browserBudgetMs}, 'release_preview')),
     liveAcceptance: async (target, contract, projectId) => acceptanceOutcome(await advanceDeployedProduction(target, contract, projectId,
       {store: acceptanceStore(), deadline: startedAt + RELEASE_POLICY.acceptanceStartBudgetMs + DEPLOYED_ACCEPTANCE_POLICY.browserBudgetMs})),
+    async definition(projectId) {
+      const {data, error} = await getSupabaseAdminClient().from('project_definitions').select('definition,definition_hash').eq('project_id', projectId)
+        .order('version', {ascending: false}).limit(1).maybeSingle<{definition: DefinitionOfDone; definition_hash: string}>();
+      if (error) throw Error('Definition of done lookup failed');
+      return data ? {definition: data.definition, hash: data.definition_hash} : null;
+    },
+    liveChecks: (target, definition, hash, projectId) => advanceLiveChecks(target, definition, hash, projectId, {store: acceptanceStore(), session: ownerCheckSession,
+      deadline: startedAt + (RELEASE_POLICY.leaseSeconds - 10) * 1000}),
     archiveJson: (zip, entryName) => completionJson(zip, entryName),
     immutableUrl: raw => immutablePreviewUrl(raw),
     async siblingReleases(repository: string, exceptId: string) {

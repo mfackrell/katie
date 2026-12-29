@@ -2020,6 +2020,33 @@ Every other project keeps every rule it has.
   `production_request_limit`.
 - Only the server's own repository can be released this way.
 
+### The definition of done, and completion that ends
+
+The owner's request decides when a project is complete. `project_definitions` keeps it verbatim with the outcomes it
+asks for (`lib/projects/definition-of-done.ts`): every sentence of the request belongs to an outcome or is named as
+background, every outcome has measurable criteria, and each names what proves it: a live check, a scenario of the
+browser contract, or a record (`full_ci`, `independent_review`, `release`). The specification of a covered project
+carries it as `definitionOfDone`; a plan without a complete one is refused with everything that is missing, its
+independent review judges it against the owner's words, and the approval of the scope freezes it. The row never
+changes. Only `project_definition_amend`, with the owner's own message, adds a version.
+
+A live check (`scripts/project-live-contract.mjs`, `scripts/project-live-scenarios.mjs`) runs on production after the
+deployment: it uses the product as a person would and then reads the result. A check that only finds an element, reads
+before it acts or accepts any text is refused. Where a check needs the owner signed in, the server makes a session for
+that one check and ends it afterwards, and only while `owner_live_check_grants` holds the owner's permission; without
+it the release waits, says so once, and does not time out. What a check created is undone by its `cleanup`, whether it
+passed or not. A failed check runs a second time before it counts.
+
+`project_lifecycle` names the stage: development, independent_qa, ready_for_deployment, deployed,
+production_verification, complete. Deployment needs no live proof. The state `released`, and with it completion, does:
+the database compares the recorded results with every outcome (`PROJECT_RELEASE_OUTCOMES_UNPROVEN`).
+
+- A failure on production closes the release and returns the project to the repair of its accepted package with the
+  findings (`project_release_return`), once per outcome. The second failure of the same outcome stops and is reported.
+- A completed project stays completed (`PROJECT_COMPLETION_TERMINAL`). It returns to work only through such a recorded
+  failure. No resume, schedule or recovery can start it.
+- An amendment of a released project verifies the live result again. No development starts unless that fails.
+
 ## Operator notes
 
 - Production must run the default branch's head for an owner decision to be

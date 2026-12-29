@@ -8,7 +8,7 @@ import { readMission } from '@/lib/missions/store';
 import { readTask } from '@/lib/agents/store';
 import { developmentPreview, dispatchOwnerRenewedNativeDevelopment, maintainDeliveryAuthorizations, recoverUnusedNativeStartup, projectAcceptanceSchema, reconcileDevelopment, retryImmutableProjectVerification, loadRetainedReviewSettlement, retainedDevelopmentEvidence } from '@/lib/agents/development';
 import { parseJSON } from '@/lib/missions/types';
-import { validateProjectPlan, digest, projectPlanSchema, singleIncrement } from './contract';
+import { validateProjectPlan, requireDefinition, statementsOf, digest, projectPlanSchema, singleIncrement } from './contract';
 import {projectAssessmentEvidence} from './game-evidence';
 import {loadProjectFollowupSource,projectFollowupBaseline,projectFollowupPlanningEvidence} from './followup';
 import {loadSpecificationRecovery,specificationProjectAdmission,specificationRecoveryKey} from './specification-recovery';
@@ -20,6 +20,7 @@ import {announceBlockedRecoveryResources} from './recovery-budget';
 import {recoverSpecificationRoute} from './specification-route-recovery';
 import { projectRpc, projectRuns, milestoneEvidence, acceptanceBinding, getDevelopmentProjectContext, type Project, type Run } from './store';
 import {FINDINGS_ROOM,StartCapacityUnavailable,assessmentObjective,developmentStart,measureStart,packFindings,planCapacity,projectSource,researchObjective,savedProject,specificationObjective,startCapacityDetail,startCapacityStatement,type StartCapacity,type StartCheck,type StartDb,type StartKind} from './start-capacity';
+import { ownerStatements } from './definition-of-done';
 import { projectClosure, projectImpediment, assertProjectAssessmentBinding } from './completion';
 import {runProjectRelease} from './release';
 import {resumeStandingProjects,type StandingDb,type StandingStart} from './standing-authorization';
@@ -299,6 +300,7 @@ async function advance(p: Project) {
             try {
                 spec = validateProjectPlan(parseJSON(m.result ?? ''));
                 if(game&&!spec.game)throw Error('Game specification requires source-grounded rules and registered model/browser acceptance');
+                requireDefinition(spec,statementsOf(m.project_evidence));
                 if(spec.milestones.length>1&&await isCovered())spec=singleIncrement(spec);
             } catch (error) {
                 if (await revise(error instanceof Error?error.message:'The reviewed plan is not a valid specification.')) return;
@@ -398,7 +400,7 @@ async function advance(p: Project) {
               }
             }else if(!(await visualGate(finalRun.outcome.verification)).passed)return;
             await finish('complete', {
-                result: projectClosure(p,url), preview: { ...live, url },
+                result: projectClosure(p,url,await projectRpc<boolean>('project_release_authorized',{p_project:p.id})===true), preview: { ...live, url },
                 verified_head: p.verified_sha, reviewedMissionId:m.id,
                 receipt: {
                     version:1, projectId:p.id, taskId:finalRun.outcome.taskId,
@@ -589,7 +591,7 @@ async function advance(p: Project) {
     }
     else
         throw Error('Unknown project phase');
-    const ownEvidence={...(projectEvidence as Record<string,unknown>??{}),...(planning?.evidence??{}),...(covered&&p.phase==='specification'?{planRevision:true}:{}),...continuationEvidence(continuation)};
+    const ownEvidence={...(projectEvidence as Record<string,unknown>??{}),...(planning?.evidence??{}),...(covered&&p.phase==='specification'?{planRevision:true,ownerStatements:ownerStatements(p.objective,p.clarifications)}:{}),...continuationEvidence(continuation)};
     let startEvidence:Record<string,unknown>=ownEvidence;
     const measure=(text:string)=>measureStart(startDb(),p,p.phase as StartKind,text,startEvidence);
     // A start takes the longest form of its predecessor that it has room for.
