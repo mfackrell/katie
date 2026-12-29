@@ -3,10 +3,10 @@ import {
   createAiTurnId,
   listLegalMoves,
   parseAiTurnHttpResult,
-} from '@/lib/milestone-3-tic-tac-toe/ai';
-import { createInitialState, transition, type GameState } from '@/lib/milestone-3-tic-tac-toe/engine';
-import { extractMoveFromProviderText, resolveMoveWithRetries } from '@/app/api/milestone-3-tic-tac-toe/route';
-import { ProviderResponseError } from '@/lib/providers/response-errors';
+} from '../../lib/milestone-3-tic-tac-toe/ai';
+import { createInitialState, transition, type GameState } from '../../lib/milestone-3-tic-tac-toe/engine';
+import { extractMoveFromProviderText, resolveMoveWithRetries } from '../../app/api/milestone-3-tic-tac-toe/route';
+import { ProviderResponseError } from '../../lib/providers/response-errors';
 
 const initialTwoPlayerState: GameState = createInitialState();
 

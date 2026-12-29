@@ -22,7 +22,7 @@ vi.mock('@/lib/router/master-router', () => ({
   chooseProvider: mocked.chooseProvider,
 }));
 
-import { POST } from '@/app/api/milestone-3-tic-tac-toe/route';
+import { POST } from '../../../app/api/milestone-3-tic-tac-toe/route';
 
 function createRequest(body: unknown): NextRequest {
   return new NextRequest('http://localhost/api/milestone-3-tic-tac-toe', {
