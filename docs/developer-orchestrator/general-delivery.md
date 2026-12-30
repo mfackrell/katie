@@ -1852,7 +1852,7 @@ Every other project keeps every rule it has.
   lines the release fails with `integration_conflict` and names the files;
   once they are reconciled, `project_release_retry` starts it again.
 - A Preview has no identity service. A check of the approved contract that fails
-  there only because no session could be opened (`sessionUnavailable`) is
+  there only because the page stopped at the session gate (`sessionUnavailable`) is
   recorded as `onlyOnProduction` and left to the live verification, which runs
   the whole contract on production before the project counts as released. This
   needs a definition of done; every other failure still stops the merge.

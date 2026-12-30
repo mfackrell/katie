@@ -94,7 +94,7 @@ export function protectedPreviewHeaders(url, origin, original, cookies) {
 }
 /** Every request of the page stays on the verified origin, one hop at a time; what is refused is noted in `denied`.
  * Only this function decides what leaves the browser, for the signed-out contract and for a live check alike. */
-export async function confineContext(context, origin, {deployed, deadline, denied, serverErrors, hopMs, headers, onSessionUnavailable}) {
+export async function confineContext(context, origin, {deployed, deadline, denied, serverErrors, hopMs, headers}) {
   await context.route('**/*', async route => {
     const request = route.request();
     if (!localRequestAllowed(request.url(), origin, request.method())) {
@@ -111,7 +111,6 @@ export async function confineContext(context, origin, {deployed, deadline, denie
         const own = headers(request);
         const response = await route.fetch({ ...(own?{headers:own}:{}),maxRedirects: 0, timeout: Math.max(1, Math.min(hopMs, deadline - Date.now())) });
         if (response.status() >= 500 && request.isNavigationRequest()) serverErrors.push(response.status());
-        if (response.status() === 503 && request.method() === 'POST' && new URL(request.url()).pathname === '/api/session') onSessionUnavailable?.();
         const location = response.headers().location;
         if (location && response.status() >= 300 && response.status() < 400 &&
             !localRequestAllowed(new URL(location, request.url()).href, origin, request.method())) {
@@ -127,6 +126,8 @@ export async function confineContext(context, origin, {deployed, deadline, denie
   // WebSockets are unnecessary for acceptance and could bypass HTTP routing.
   await context.routeWebSocket('**/*', socket => { denied.push('WebSocket blocked'); socket.close(); });
 }
+// What the workspace shows instead of a page while no session can be opened (components/chat-session-gate.tsx).
+const SESSION_GATE = '[data-session-gate="unavailable"]';
 export async function runScenarios(contract, origin, { executablePath, timeout = TOTAL_MS - 15_000, deployed = false, cookies = [], proxy, visualProfile, profile, perception = !deployed, excused, observe, cache = new Map(), control = false, browser: shared, signals } = {}) {
   validateContract(contract);
   const platform = validatePlatformFindings(excused);
@@ -169,11 +170,8 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
     // Document responses with a server error status: an unhealthy deployment,
     // reported to unit execution as an infrastructure signal.
     const serverErrors = [];
-    // The deployment could not open any session (a test copy without the identity service): whatever a page shows only
-    // within a session cannot appear there. Such a failure says so; it stays a failure (see the release phase).
-    let sessionUnavailable = false;
     const signal = (message, expired = outOfTime(deadline)) => signals?.push({ index: scenarioIndex, message: message ?? null, expired: Boolean(message) && expired, serverErrors: [...serverErrors] });
-    await confineContext(context, origin, {deployed, deadline, denied, serverErrors, hopMs: deployed ? 20_000 : 10_000, onSessionUnavailable: () => { sessionUnavailable = true; },
+    await confineContext(context, origin, {deployed, deadline, denied, serverErrors, hopMs: deployed ? 20_000 : 10_000,
       headers: request => deployed ? protectedPreviewHeaders(request.url(), origin, request.headers(), cookies) : undefined});
       const page = await context.newPage();
       page.on('popup', popup => { denied.push('Unexpected popup blocked'); void popup.close(); });
@@ -287,7 +285,12 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
           // not measured is assumed to have passed.
           const expired = !error.visual && outOfTime(deadline), original = String(error.message);
           const message = (expired && !original.startsWith('budget-exceeded') ? budgetExceeded('during this scenario') + ' (' + original.slice(0, 300) + ')' : original).slice(0, 600);
-          report(false, message, error.visual ? null : {...(current ?? {step:null,action:null,selector:null}), message, ...(sessionUnavailable && !denied.length ? {sessionUnavailable} : {})});
+          // The page stopped at the workspace's session gate (a test copy without the identity service), so what it shows
+          // only within a session never appeared. Such a failure says so; it stays a failure (see the release phase).
+          const absent = async selector => await page.locator(selector).count().catch(() => 1) === 0;
+          const sessionUnavailable = !error.visual && !denied.length && current?.action !== 'goto' && Boolean(current?.selector)
+            && await absent(current.selector) && !await absent(SESSION_GATE);
+          report(false, message, error.visual ? null : {...(current ?? {step:null,action:null,selector:null}), message, ...(sessionUnavailable ? {sessionUnavailable} : {})});
         }
       }
       finally {
@@ -378,6 +381,7 @@ export function assembleMatrixReport(contract,profiles,results,{budgetMs,seconds
     const key=JSON.stringify([failure.step,failure.action,failure.selector,failure.message]);
     if(!functional.has(key))functional.set(key,{...failure,profiles:[]});
     functional.get(key).profiles.push(result.profile.id);
+    if(!failure.sessionUnavailable)delete functional.get(key).sessionUnavailable;
    }
    // Findings made before a scenario stopped are real and reported with it.
    for(const issue of record?.issues??[])visual.push({profile:result.profile.id,issue});

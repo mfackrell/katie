@@ -1,4 +1,4 @@
-/** `sessionUnavailable`: it failed only where the deployment could not open a session (never set on a check that passed). */
+/** `sessionUnavailable`: it failed only because the page stopped at the session gate (never set on a check that passed). */
 export type AcceptanceCheck={name:string;passed:boolean;detail:string;sessionUnavailable?:true};
 export type PreviewCookie={name:string;value:string;url:string;httpOnly:boolean;secure:boolean;sameSite:'Lax'|'Strict'|'None';expires?:number};
 export function localRequestAllowed(raw:string,origin:string,method?:string):boolean;

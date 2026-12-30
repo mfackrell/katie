@@ -4,6 +4,7 @@
 // control render are on, as on the deployed path.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {createServer as createNetServer} from 'node:net';
 import {acceptanceUnits,assembleMatrixReport,runAcceptanceUnits,classifyInfrastructure} from '../scripts/project-browser-engine.mjs';
@@ -14,11 +15,10 @@ const TINY='<a href="/elsewhere" id="shell-help" style="display:inline-block;wid
 const layout=(chrome,content)=>`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}html,body{margin:0}body{padding:24px;font:16px sans-serif;background:#0b0b0d;color:#f4f4f5}button{font:16px sans-serif;min-width:96px;min-height:48px;border:2px solid #aaa;background:#333;color:#f4f4f5}</style></head><body><header>${chrome}</header><main>${content}</main></body></html>`;
 const project=(countStyle='')=>`<h1>Counter</h1><p id="count" style="${countStyle}">0</p><button id="add" type="button" onclick="document.getElementById('count').textContent='1'">Add one</button>`;
 const contract=(expected='1')=>({path:'/project',scenarios:[{name:'Count once',steps:[{action:'expectVisible',selector:'#count'},{action:'click',selector:'#add'},{action:'expectText',selector:'#count',value:expected}]}]});
-async function withApp({content=project(),delayMs=0,status=null,session=200}={},run){
+async function withApp({content=project(),delayMs=0,status=null}={},run){
  const server=createServer((request,response)=>{
   response.setHeader('content-type','text/html');
   if(status){response.statusCode=status;response.end('unavailable');return;}
-  if(request.url==='/api/session'){response.statusCode=session;response.end('{}');return;}
   if(request.url==='/project'){setTimeout(()=>{if(!response.destroyed)response.end(layout(TINY,content));},delayMs);return;}
   response.statusCode=404;response.end(layout(TINY,'<h1>Page not found</h1>'));
  });
@@ -97,20 +97,22 @@ test('a failed assertion is a COMPLETE product failure',{timeout:240_000},async(
  });
 });
 
-test('a check that failed where no session could be opened says so and stays a failure; a finding on the page or a working session does not',{timeout:240_000},async()=>{
- const profile=PROFILES[0],c={path:'/project',scenarios:[{name:'Home',steps:[{action:'expectVisible',selector:'#home'}]}]};
- const gate=(style='')=>`<p id="gate" style="${style}">Opening</p><script>fetch('/api/session',{method:'POST'}).then(r=>{document.getElementById('gate').textContent=r.ok?'No home here':'Session unavailable'})</script>`;
- const outcome=options=>withApp(options,async origin=>{
-  const {result}=(await units(c,origin,{profiles:[profile]})).get('scenario-matrix:'+profile.id+':0');
-  assert.equal(result.check.passed,false);
-  return assembleMatrixReport(c,[profile],[{profile,checks:[result.check],records:[result.record]}],{budgetMs:1,seconds:0}).checks[0];
- });
- const unseen=await outcome({content:gate(),session:503});
- assert.equal(unseen.passed,false);assert.equal(unseen.sessionUnavailable,true);
- assert.equal((await outcome({content:gate(),session:200})).sessionUnavailable,undefined);
- assert.equal((await outcome({content:gate(),session:500})).sessionUnavailable,undefined);
- const pale=await outcome({content:gate('color:#333'),session:503});
+test('a check that failed at the session gate says so and stays a failure; any other failure does not',{timeout:240_000},async()=>{
+ const profile=PROFILES[0],c={path:'/project',scenarios:[{name:'Home',steps:[{action:'expectText',selector:'#home',value:'Welcome'}]}]};
+ const gate=(style='')=>`<p data-session-gate="unavailable" style="${style}">Session unavailable</p>`;
+ assert.match(readFileSync('components/chat-session-gate.tsx','utf8'),/if\(state==='error'\)return <main role="alert" data-session-gate="unavailable"/);
+ const unit=content=>withApp({content},async origin=>(await units(c,origin,{profiles:[profile]})).get('scenario-matrix:'+profile.id+':0').result);
+ const report=(...results)=>assembleMatrixReport(c,VISUAL_PROFILES.slice(0,results.length),results.map((result,i)=>({profile:VISUAL_PROFILES[i],checks:[result.check],records:[result.record]})),{budgetMs:1,seconds:0}).checks[0];
+ const gated=await unit(gate()),missing=await unit('<p>Nothing here</p>');
+ assert.deepEqual([report(gated).passed,report(gated).sessionUnavailable],[false,true]);
+ assert.equal(report(missing).sessionUnavailable,undefined);
+ // Wrong content that is on the page, or something unreadable on it, is the product's.
+ assert.equal(report(await unit(gate()+'<p id="home">Wrong</p>')).sessionUnavailable,undefined);
+ const pale=report(await unit(gate('color:#333')));
  assert.match(pale.detail,/Rendered visual acceptance failed/);assert.equal(pale.sessionUnavailable,undefined);
+ // One profile that failed without the gate decides for the whole check, in either order.
+ const both=[gated,{...missing,record:{...missing.record,failure:{...missing.record.failure,message:gated.record.failure.message}}}];
+ for(const results of [both,[...both].reverse()])assert.equal(report(...results).sessionUnavailable,undefined);
 });
 
 test('a page slower than the invocation deadline is INCONCLUSIVE deadline, never a failure',{timeout:240_000},async()=>{
