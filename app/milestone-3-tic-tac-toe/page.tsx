@@ -2,18 +2,29 @@
 
 import { useEffect, useRef, useState } from 'react';
 import './styles.css';
-import { requestAiMove } from '@/lib/milestone-3-tic-tac-toe/ai';
+import {
+  createAiTurnId,
+  listLegalMoves,
+  requestRoutedAiMove,
+  type AiTurnResult,
+} from '@/lib/milestone-3-tic-tac-toe/ai';
 import {
   createInitialState,
   type GameAction,
   type GameState,
-  legalMoves,
   transition,
 } from '@/lib/milestone-3-tic-tac-toe/engine';
 
 type GameMode = 'two-player' | 'vs-ai';
 
 const AI_DELAY_MS = 120;
+
+type AiUiState =
+  | { kind: 'idle' }
+  | { kind: 'pending' }
+  | { kind: 'success'; provider?: string; model?: string }
+  | { kind: 'auth_required'; message: string }
+  | { kind: 'failure'; message: string };
 
 function statusText(state: GameState): string {
   return state.status;
@@ -26,7 +37,7 @@ function applyAction(state: GameState, action: GameAction): GameState {
 export default function Milestone3TicTacToePage() {
   const [mode, setMode] = useState<GameMode>('two-player');
   const [state, setState] = useState<GameState>(createInitialState);
-  const [aiState, setAiState] = useState<'idle' | 'thinking' | 'auth-required' | 'failure'>('idle');
+  const [aiUiState, setAiUiState] = useState<AiUiState>({ kind: 'idle' });
   const pendingAiTimeoutRef = useRef<number | null>(null);
   const pendingAiRequestRef = useRef<AbortController | null>(null);
 
@@ -44,13 +55,13 @@ export default function Milestone3TicTacToePage() {
 
   const resetGame = () => {
     clearPendingAi();
-    setAiState('idle');
+    setAiUiState({ kind: 'idle' });
     setState(createInitialState());
   };
 
   const switchMode = (nextMode: GameMode) => {
     clearPendingAi();
-    setAiState('idle');
+    setAiUiState({ kind: 'idle' });
     setMode(nextMode);
     setState(createInitialState());
   };
@@ -73,61 +84,73 @@ export default function Milestone3TicTacToePage() {
     clearPendingAi();
 
     if (mode !== 'vs-ai') {
-      setAiState('idle');
       return;
     }
 
     if (state.currentPlayer !== 'O' || state.result !== 'in_progress') {
-      if (state.currentPlayer === 'X' || state.result !== 'in_progress') {
-        setAiState('idle');
-      }
       return;
     }
 
-    setAiState('thinking');
-    const currentBoard = [...state.board];
-    const currentLegalMoves = legalMoves(state.board);
+    const legalMoves = listLegalMoves(state.board);
+    if (legalMoves.length === 0) {
+      return;
+    }
+
+    const boardSnapshot = [...state.board];
+    const turnId = createAiTurnId();
+    setAiUiState({ kind: 'pending' });
 
     pendingAiTimeoutRef.current = window.setTimeout(() => {
-      const abortController = new AbortController();
-      pendingAiRequestRef.current = abortController;
+      const controller = new AbortController();
+      pendingAiRequestRef.current = controller;
 
-      requestAiMove(
-        {
-          board: currentBoard,
-          legalMoves: currentLegalMoves,
-        },
-        abortController.signal,
-      ).then((outcome) => {
-        if (abortController.signal.aborted) {
-          return;
-        }
+      void requestRoutedAiMove({
+        board: boardSnapshot,
+        legalMoves,
+        turnId,
+        signal: controller.signal,
+      })
+        .then((result: AiTurnResult) => {
+          pendingAiRequestRef.current = null;
 
-        pendingAiRequestRef.current = null;
+          if (result.outcome === 'success') {
+            setState((current) => {
+              if (current.currentPlayer !== 'O' || current.result !== 'in_progress') {
+                return current;
+              }
 
-        if (outcome.outcome === 'success') {
-          setAiState('idle');
-          setState((current) => {
-            if (current.currentPlayer !== 'O' || current.result !== 'in_progress') {
-              return current;
-            }
+              const sameBoard = current.board.every((cell, index) => cell === boardSnapshot[index]);
+              if (!sameBoard) {
+                return current;
+              }
 
-            if (current.board[outcome.move] !== '') {
-              return current;
-            }
+              return applyAction(current, { type: 'play', index: result.move });
+            });
 
-            return applyAction(current, { type: 'play', index: outcome.move });
-          });
-          return;
-        }
+            setAiUiState({
+              kind: 'success',
+              provider: result.provider,
+              model: result.model,
+            });
+            return;
+          }
 
-        if (outcome.outcome === 'auth_required') {
-          setAiState('auth-required');
-          return;
-        }
+          if (result.outcome === 'auth_required') {
+            setAiUiState({ kind: 'auth_required', message: result.message });
+            return;
+          }
 
-        setAiState('failure');
-      });
+          setAiUiState({ kind: 'failure', message: result.message });
+        })
+        .catch((error: unknown) => {
+          pendingAiRequestRef.current = null;
+          const aborted = error instanceof Error && error.name === 'AbortError';
+          if (aborted) {
+            return;
+          }
+
+          setAiUiState({ kind: 'failure', message: 'AI move request failed before completion.' });
+        });
 
       pendingAiTimeoutRef.current = null;
     }, AI_DELAY_MS);
@@ -168,15 +191,24 @@ export default function Milestone3TicTacToePage() {
         {status}
       </p>
 
-      {mode === 'vs-ai' && aiState === 'auth-required' && (
-        <p className="ttt-ai-notice" data-testid="ttt-ai-auth-required" role="status">
-          Sign in to use the AI opponent.
+      {mode === 'vs-ai' && aiUiState.kind === 'pending' && (
+        <p className="ttt-ai-state ttt-ai-pending" data-testid="ttt-ai-pending" aria-live="polite">
+          Katie is choosing O...
         </p>
       )}
-
-      {mode === 'vs-ai' && aiState === 'failure' && (
-        <p className="ttt-ai-notice" data-testid="ttt-ai-failure" role="status">
-          AI move failed. Try again or start a new game.
+      {mode === 'vs-ai' && aiUiState.kind === 'auth_required' && (
+        <p className="ttt-ai-state ttt-ai-auth-required" data-testid="ttt-ai-auth-required" aria-live="polite">
+          {aiUiState.message}
+        </p>
+      )}
+      {mode === 'vs-ai' && aiUiState.kind === 'failure' && (
+        <p className="ttt-ai-state ttt-ai-failure" data-testid="ttt-ai-failure" aria-live="polite">
+          {aiUiState.message}
+        </p>
+      )}
+      {mode === 'vs-ai' && aiUiState.kind === 'success' && (
+        <p className="ttt-ai-state ttt-ai-success" data-testid="ttt-ai-success" aria-live="polite">
+          Routed move applied{aiUiState.provider && aiUiState.model ? ` (${aiUiState.provider}/${aiUiState.model})` : ''}.
         </p>
       )}
 

@@ -45,23 +45,26 @@
   min-height: 1.5em;
 }
 
-.ttt-ai-notice {
+.ttt-ai-state {
   margin: 0;
-  min-height: 1.25em;
-  color: #1f0a10;
-  background: #ffd7e0;
-  border: 1px solid #7f1530;
-  border-radius: 0.4rem;
-  padding: 0.35rem 0.6rem;
-  text-align: center;
+  min-height: 1.2em;
+  font-size: 0.95rem;
 }
 
-@media (prefers-color-scheme: dark) {
-  .ttt-ai-notice {
-    color: #ffe7ec;
-    background: #5a0f20;
-    border-color: #f3a4b8;
-  }
+.ttt-ai-pending {
+  opacity: 0.8;
+}
+
+.ttt-ai-auth-required,
+.ttt-ai-failure {
+  color: #ffffff;
+  background: #8b1a1a;
+  border-radius: 0.35rem;
+  padding: 0.25rem 0.5rem;
+}
+
+.ttt-ai-success {
+  color: #1f7a1f;
 }
 
 #board {
