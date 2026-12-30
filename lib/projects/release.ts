@@ -1,8 +1,10 @@
-// General release phase of a completed Developer Orchestrator project.
+// General release phase of a Developer Orchestrator project.
 //
-// A project ends its development at "completed": a verified head on a run
-// branch and a deployed acceptance bound to it. When (and only when) the
-// owner's committed authorization for this project covers release to
+// A project ends its development at "verifying": a verified head on a run
+// branch and a deployed acceptance bound to it. It is not complete: only the
+// step to "released", whose recorded results prove every outcome of the
+// definition of done on production, sets the project "completed" (in SQL, in
+// the same transaction). When (and only when) the owner's committed authorization for this project covers release to
 // production, this module carries that head to production and proves it live:
 //
 //   requested -> integrating -> qualifying -> preview_verified -> merging
@@ -34,8 +36,9 @@
 // verified. A request, a build status or a deployment record is never taken as
 // that proof.
 //
-// A release failure is typed and terminal for the release. It leaves the
-// project's verified evidence as it is; only a product failure found on
+// A release failure is typed and terminal for the release. It keeps the
+// project's verified evidence and leaves the project blocked and incomplete
+// until the release is retried; only a product failure found on
 // production returns the project to its repair (project_release_return). Nothing in this
 // file names a project, a task, an issue or a path of one particular project.
 import {createHash, randomBytes} from 'node:crypto';
@@ -211,7 +214,7 @@ class Ctx {
   async project(): Promise<ReleaseProject> {
     if (this.cachedProject === undefined) this.cachedProject = await this.deps.project(this.row.project_id);
     const p = this.cachedProject;
-    if (!p || p.status !== 'completed' || p.verified_sha !== this.row.verified_sha || !p.spec?.finalContract
+    if (!p || p.status !== (this.row.state === 'released' ? 'completed' : 'verifying') || p.verified_sha !== this.row.verified_sha || !p.spec?.finalContract
       || digest(p.spec.finalContract) !== this.row.contract_hash) throw Error('PROJECT_RELEASE_PROJECT_CHANGED');
     return p;
   }
@@ -238,7 +241,7 @@ class Ctx {
       {p_id: this.row.id, p_lease: this.row.lease, p_kind: kind, p_evidence: evidence, p_text: text}), lease: this.row.lease};
     return this.row;
   }
-  // Typed, terminal for this release. The project stays completed.
+  // Typed, terminal for this release. The project is blocked, not complete.
   async fail(reason: string, evidence: Record<string, unknown>, summary: string): Promise<number> {
     const text = projectReleaseStopped(await this.facts(), reason, this.row.state, summary, minimumAction(reason, this.row));
     await this.deps.rpc('project_release_fail', {p_id: this.row.id, p_lease: this.row.lease, p_reason: reason,
@@ -1296,7 +1299,7 @@ export async function advanceProjectRelease(deps: ReleaseDeps): Promise<ReleaseT
       else if (code === 'PROJECT_RELEASE_NOT_AUTHORIZED')
         await ctx.fail('release_not_authorized', {state}, 'The committed owner authorization of this project does not (or no longer) cover release to production.');
       else if (code === 'PROJECT_RELEASE_PROJECT_CHANGED')
-        await ctx.fail('project_changed', {state}, 'The project is no longer the completed project with the verified head and acceptance contract this release was requested for.');
+        await ctx.fail('project_changed', {state}, 'The project is no longer in its release with the verified head and acceptance contract this release was requested for.');
       else {
         console.error('[Projects] Release step failed', {release: claimed.id, state, status: httpStatus(error), detail: short(error)});
         if (elapsed(claimed.state_since, deps.now()) > deps.policy.impedimentAfterSeconds && state !== 'released')

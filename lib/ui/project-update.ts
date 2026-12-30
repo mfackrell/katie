@@ -14,7 +14,7 @@ const marker = /^<!-- katie-project-status:([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-
 const diagnostics = /\b[a-f0-9]{40,64}\b|\b[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\b|\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}|\b[a-z]+(?:_[a-z0-9]+)+\b|```|^\s*[\[{]/i;
 const readable = (text: string) => text.length > 0 && text.length <= 500 && !diagnostics.test(text);
 const titles: Record<string, string> = {
-  running: 'Project in progress', paused: 'Project paused', completed: 'Project completed',
+  running: 'Project in progress', paused: 'Project paused', verifying: 'Not complete yet: release and live verification', completed: 'Project completed',
   blocked: 'Project is blocked', failed: 'Project failed', stopped: 'Project stopped',
   awaiting_approval: 'Project approval needed', awaiting_input: 'Your answer is needed',
 };
@@ -34,18 +34,15 @@ export function projectUpdate(content: string): ProjectUpdate | null {
   // Approval terms are the decision itself, never diagnostic clutter. Preserve
   // the complete original proposal beside its exact approval command.
   if (status === 'awaiting_approval') return null;
-  if (status === 'completed') {
-    const stage = body.startsWith('Release of ') || body.startsWith('Release to production s') ? 'Not complete yet: release to production'
-      : body.startsWith('Ready for deployment:') ? 'Ready for deployment' : null;
-    if (stage) update.title = stage;
-    const complete = body.match(/^(Completed|Ready for deployment): ([^\n]+)\.\n\nVerified commit: [a-f0-9]{40}\. (Independent implementation review and all \d+ approved deployed acceptance checks passed\.)\n\nVerified preview: (\S+)\s*$/i);
-    if (complete) {
+  if (status === 'verifying' || status === 'completed') {
+    const ready = body.match(/^(Completed|Ready for deployment): ([^\n]+)\.\n\nVerified commit: [a-f0-9]{40}\. (Independent implementation review and all \d+ approved deployed acceptance checks passed\.)\n\nVerified preview: (\S+)\s*$/i);
+    if (ready) {
       let previewUrl: string | undefined;
       try {
-        const url = new URL(complete[4]);
-        if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) previewUrl = complete[4];
+        const url = new URL(ready[4]);
+        if (['https:', 'http:'].includes(url.protocol) && !url.username && !url.password) previewUrl = ready[4];
       } catch { /* Invalid links remain visible only in the unchanged record. */ }
-      return { ...update, title: readable(complete[2]) ? `${complete[1]}: ${complete[2]}` : update.title, summary: complete[3], previewUrl };
+      return { ...update, title: readable(ready[2]) ? `${ready[1]}: ${ready[2]}` : update.title, summary: ready[3], previewUrl };
     }
   }
 

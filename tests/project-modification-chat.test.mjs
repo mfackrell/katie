@@ -168,3 +168,10 @@ test('unrelated saved resume and pause controls retain their existing path',asyn
   const f=managementResumeFixture();await f.run(message);assert.equal(f.reads.length,0);assert.equal(f.preflights.length,0);assert.equal(f.calls.length,1);
  }
 });
+test('a project in its release is not complete: a change alters nothing, and its status says so',async()=>{
+ const p={...project(),status:'verifying',detail:'Production runs the change; live acceptance is running.',result:'Ready for deployment: Inventory.'};
+ const change=fixture(p),answer=await change.run('Please add CSV export and filters');
+ assert.equal(change.calls.length,0);assert.match(answer.projectReply,/not complete until every requirement is proven/);
+ const asked=await fixture(p).run('project status');
+ assert.match(asked.projectReply,/live acceptance is running[\s\S]*not marked this project complete/);
+});

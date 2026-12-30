@@ -54,10 +54,10 @@ Check each supplied acceptance ID exactly once using actual evidence. Preserve i
 Only a material defect in a supplied criterion can fail a check. Explain the actual failed requirement and supporting artifact, receipt or specific missing evidence. Additional investigation needs such a defect. Do not require new features, extra test categories or another review once the existing contract passes. Save optional observations in optionalSuggestions; they cannot initiate repairs or new work. Prior suggestions are not new requirements.
 Return JSON only: {"verdict":"approve"|"revise","findings":"evidence-grounded result or necessary corrections","checks":[{"id":"each supplied acceptance ID","passed":true|false,"evidence":"specific evidence or material omission"}],"optionalSuggestions":"optional nonblocking observations"}. An essential user-owned missing fact may add clarification:{question,missingFact,essential:true}; internally fixable defects require repair, not user handoff. Approve when every necessary check passes.`;
 
-/** With a release to come this is the readiness for deployment; only the proof on production completes the project. */
-export function projectClosure(p: Project, url: string, releases = false): string {
+/** The end of the development: ready for deployment. Only the proof on production completes the project. */
+export function projectClosure(p: Project, url: string): string {
     if (!p.verified_sha || !p.preview?.browserAcceptance?.passed || !p.spec) throw Error('Verified project closure evidence unavailable');
-    return `${releases ? 'Ready for deployment' : 'Completed'}: ${p.spec.name}.\n\nVerified commit: ${p.verified_sha}. Independent implementation review and all ${p.spec.finalContract.scenarios.length} approved deployed acceptance checks passed.\n\nVerified preview: ${url}`;
+    return `Ready for deployment: ${p.spec.name}.\n\nVerified commit: ${p.verified_sha}. Independent implementation review and all ${p.spec.finalContract.scenarios.length} approved deployed acceptance checks passed.\n\nVerified preview: ${url}`;
 }
 
 export type ProjectImpediment = { kind: 'blocked' | 'failed'; step: string; impediment: string; attempted: string[]; minimumAction: string };
@@ -68,8 +68,8 @@ export function projectImpediment(p: Project, detail: string, attempted: string[
 }
 
 // ---------------------------------------------------------------------------
-// Release phase. A completed project whose owner authorization covers release
-// continues to production; these are the only texts that phase publishes and
+// Release phase. A project whose development was accepted and whose owner
+// authorization covers release continues to production; these are the only texts that phase publishes and
 // they are composed from recorded release evidence, for any project.
 // ---------------------------------------------------------------------------
 export type ProjectReleaseFacts = {
@@ -122,7 +122,7 @@ export function projectReleaseIssueComment(f: ProjectReleaseFacts, marker: strin
 }
 
 export function projectReleaseStopped(f: ProjectReleaseFacts, reason: string, state: string, evidence: string, minimumAction: string): string {
-    return `Release to production stopped: ${releaseLine(f.name, 160)}.\n\nReason: ${reason} (while ${state.replace(/_/g, ' ')}). ${releaseLine(evidence, 900)}\n\nThe project is not complete yet; its verified work (commit ${f.verifiedSha}) is unchanged.${f.mergeSha ? ` The merge ${f.mergeSha} stays on the default branch.` : ' Nothing was merged.'}\n\nMinimum action: ${releaseLine(minimumAction, 700)}`;
+    return `Release to production stopped: ${releaseLine(f.name, 160)}.\n\nReason: ${reason} (while ${state.replace(/_/g, ' ')}). ${releaseLine(evidence, 900)}\n\nThe project is not complete; its verified work (commit ${f.verifiedSha}) is unchanged.${f.mergeSha ? ` The merge ${f.mergeSha} stays on the default branch.` : ' Nothing was merged.'}\n\nMinimum action: ${releaseLine(minimumAction, 700)}`;
 }
 
 export function projectReleaseWaiting(f: ProjectReleaseFacts, kind: string, detail: string, minimumAction: string): string {

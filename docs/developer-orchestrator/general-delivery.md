@@ -2034,19 +2034,33 @@ that one check and ends it afterwards, and only while `owner_live_check_grants` 
 it the release waits, says so once, and does not time out. What a check created is undone by its `cleanup`, whether it
 passed or not. A failed check runs a second time before it counts.
 
-`project_lifecycle` names the stage: development, independent_qa, ready_for_deployment, deployed,
-production_verification, complete. Deployment needs no live proof. The state `released`, and with it completion, does:
-the database compares the recorded results with every outcome (`PROJECT_RELEASE_OUTCOMES_UNPROVEN`).
+`work_projects.status` is the only record of completion, and `completed` has one writer: the release, in the
+transaction that records the proof of every outcome on the running production commit. The stages before it are separate:
+
+| Status | Meaning |
+| --- | --- |
+| `running` | development, its repair, its independent review |
+| `verifying` | the development is accepted; the release brings it to production and verifies it there. Not complete |
+| `blocked` | among other stops: its release stopped, or cannot start. Not complete |
+| `completed` | production has proven every outcome of the latest definition |
+
+`project_completion_guard` refuses `completed` from any writer (`PROJECT_COMPLETION_UNPROVEN`) unless a `released`
+release of exactly this verified work holds a passed live result of exactly its production commit and of the latest
+definition, with nothing unmet (`project_production_proven`). `project_lifecycle` names the stage: development,
+independent_qa, ready_for_deployment, deployed, production_verification, release_blocked, complete. It is derived from
+the status and the release and decides nothing. The state `released` needs the same proof
+(`PROJECT_RELEASE_OUTCOMES_UNPROVEN`).
 
 - A failure on production closes the release and returns the project to the repair of its accepted package with the
-  findings (`project_release_return`), once per outcome. The second failure of the same outcome stops and is reported.
+  findings (`project_release_return`), once per outcome. The second failure of the same outcome stops, is reported and
+  leaves the project `blocked` (`project_release_escalated`): no schedule, recovery or resume moves it, only
+  `project_release_retry` once its cause is resolved, which verifies again.
 - The coder and the reviewer of every run read the whole frozen definition, the criteria and the live checks, beside the
   findings of a repair (`definitionForCoding` in `lib/projects/store.ts`). A repair that reads only what failed can
   break what passed. After an amendment everyone who builds, reviews or accepts the work also reads the owner's words
   (`ownerChange`), which decide where the earlier objective, plan or package says something else.
-- A completed project stays completed (`PROJECT_COMPLETION_TERMINAL`). It returns to work only through such a recorded
-  failure. No resume, schedule or recovery can start it.
-- An amendment of a released project verifies the live result again. No development starts unless that fails.
+- A completed project stays completed (`PROJECT_COMPLETION_TERMINAL`). No resume, schedule or recovery can start it.
+- An amendment of a completed project returns it to `verifying`: the live result is verified again. No development starts unless that fails.
 
 ## Operator notes
 

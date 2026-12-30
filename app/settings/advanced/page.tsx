@@ -234,7 +234,7 @@ export default function AgentsPage() {
           <ul className="space-y-2">{projects.map(project=><li key={project.id} className="rounded-xl border border-white/10 bg-zinc-900/70 p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-semibold">{project.name}</h3>
-              <span className={`rounded-full px-3 py-1 text-xs font-semibold ${project.status==="awaiting_approval"?"bg-amber-400 text-zinc-950":project.status==="blocked"?"bg-red-500/20 text-red-200":project.status==="completed"?"bg-emerald-500/20 text-emerald-200":"bg-sky-500/20 text-sky-200"}`}>{project.status.replaceAll("_"," ")}</span>
+              <span className={`rounded-full px-3 py-1 text-xs font-semibold ${project.status==="awaiting_approval"?"bg-amber-400 text-zinc-950":project.status==="blocked"?"bg-red-500/20 text-red-200":project.status==="completed"?"bg-emerald-500/20 text-emerald-200":"bg-sky-500/20 text-sky-200"}`}>{project.status==="verifying"?"not complete: release and live check":project.status.replaceAll("_"," ")}</span>
             </div>
             <p className="mt-1 text-sm text-zinc-300">{project.detail??"No recent details"}</p>
             <p className="mt-1 text-xs text-zinc-500">Phase: {project.phase} · Verified milestones: {project.milestoneIndex}/{project.milestoneCount} · Coding cycles: {project.cycles}/{project.maxCycles}</p>

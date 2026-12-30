@@ -116,13 +116,76 @@ async function completed(db, ids, done) {
       assessmentMissionId: mission, verifiedSha: done.head, approvedScopeHash: p.approved_hash, finalContractHash: contractHash, browserAcceptance: p.preview.browserAcceptance}});
   }
   const end = await project(db, ids.project);
-  assert.equal(end.status, 'completed', end.detail);
+  assert.equal(end.status, 'verifying', end.detail);
+  assert.match(end.detail, /not complete until production has proven/);
+  await released(db, ids, done);
   // Complete is the end: nothing claims it, resumes it or gives it more work.
   const missions = () => scalar(db, 'select count(*)::int from public.agent_missions where project_id=$1', [ids.project]), before = await missions();
   await stored(db, "update public.work_projects set updated_at=now()-interval '2 days' where id=$1", [ids.project]);
   for (let pass = 0; pass < 3; pass++) { const next = await scalar(db, 'select public.claim_work_project() c'); assert.notEqual(next?.id, ids.project); }
-  await scalar(db, 'select public.project_standing_resume($1,null) r', [ids.project]).catch(() => null);
+  await scalar(db, 'select public.project_standing_resume_due() r');
+  await scalar(db, 'select public.discover_recovery_cases() r');
+  assert.equal(await scalar(db, 'select public.project_release_claim(60) c'), null);
   assert.deepEqual([(await project(db, ids.project)).status, await missions()], ['completed', before]);
+}
+// The release of the accepted development, with the release's own functions. Neither the development, the merge, the
+// deployment nor a failed check completes the project; the proof on the deployed commit does, by itself.
+async function released(db, ids, done) {
+  const state = async () => { const p = await project(db, ids.project); return p.status; };
+  const direct = () => db.query("update public.work_projects set status='completed' where id=$1", [ids.project]);
+  await assert.rejects(direct(), /COMPLETION_UNPROVEN/, 'a finished development is no completed project');
+  const claim = () => scalar(db, 'select public.project_release_claim(900) c');
+  await claim();
+  assert.equal(await state(), 'blocked', 'nothing authorizes its release: it says so and stays incomplete');
+  assert.match((await project(db, ids.project)).detail, /release_not_authorized.*not complete/);
+  await assert.rejects(direct(), /COMPLETION_UNPROVEN/);
+  const contractHash = (await project(db, ids.project)).preview.browserAcceptance.contractHash, repository = 'fixture/repository', migration = 4;
+  await stored(db, `create or replace function public.project_release_authorization(p_project uuid) returns uuid language sql stable as $$select p_project where p_project='${ids.project}'$$`);
+  await stored(db, `insert into public.repo_sync_runs(id,repository_full_name,before_sha,after_sha,commit_sha,commit_index) select repository_id,$2,'a','a','a',0 from public.work_projects where id=$1
+    on conflict(id) do update set repository_full_name=excluded.repository_full_name`, [ids.project, repository]);
+  await stored(db, `update public.work_projects set completion_contract=jsonb_set(completion_contract,'{allowedPaths}','["app/demo/"]') where id=$1`, [ids.project]);
+  await stored(db, 'delete from public.agent_tasks where id=$1', [done.job.id]);
+  await stored(db, `insert into public.agent_tasks(id,agent_id,actor_id,chat_id,snapshot,definition_version,kind,initial_input,input,request_id,status,repository_full_name,external)
+    select $2::uuid,$3,actor_id,chat_id,(select config from public.managed_agents where id=$3),1,'development','x','x',id||'-task','ready',$4,$5 from public.work_projects where id=$1`, [ids.project, done.job.id, ids.agents.developer, repository,
+    {issueNumber: '41', receipt: {issue_number: '41', run_id: '9001', repository, outcome: 'READY', tested_head_sha: done.head, reviewed_head_sha: done.head}}]);
+  let release = await claim();
+  assert.equal(release?.project_id, ids.project, JSON.stringify((await events(db, ids.project)).filter(e => e.event === 'project_release_unavailable').map(e => e.data.reason)));
+  assert.equal(await state(), 'verifying', 'its release starts by itself once it is authorized');
+  const id = release.id, base = 'b'.repeat(40), merge = 'c'.repeat(40), later = 'd'.repeat(40), nonce = c => c.repeat(32);
+  const definition = {outcomes: [{statements: [1], criteria: ['A person plays a whole game.'], verify: [{live: 'play'}]}, {statements: [2], criteria: ['It is reviewed and live.'], verify: [{record: 'independent_review'}, {record: 'release'}]}],
+    context: [], live: [{name: 'play', steps: [{action: 'goto', path: '/demo'}]}]};
+  await db.query("select public.project_definition_amend($1,$2,'What the owner asked for',null)", [ids.project, definition]);
+  const hash = await scalar(db, 'select definition_hash from public.project_definitions where project_id=$1 order by version desc limit 1', [ids.project]);
+  const step = async (to, evidence) => { await db.query('select public.project_release_transition($1,$2,$3,$4,null)', [id, release.lease, to, evidence]);
+    if (to === 'released') return; assert.equal(await state(), 'verifying', to); await assert.rejects(direct(), /COMPLETION_UNPROVEN/, to); };
+  const record = (kind, evidence) => db.query('select public.project_release_record($1,$2,$3,$4,null)', [id, release.lease, kind, evidence]);
+  await step('integrating', {nonce: nonce('1')});
+  await step('qualifying', {baseSha: base, integrationSha: merge, prNumber: 5, defaultBranch: 'main', integrationBranch: await scalar(db, 'select public.project_release_branch($1,$2,1) b', [ids.project, done.head])});
+  await record('qualification', {runId: 3, conclusion: 'success', headSha: merge});
+  const url = 'https://x-abcdefghi-t.vercel.app/demo', passed = {passed: true, projectId: ids.project, contractHash, checks: []};
+  await step('preview_verified', {deploymentId: 7, statusId: 8, url, acceptance: {...passed, headSha: merge, deploymentId: 7, statusId: 8, url}});
+  await step('merging', {nonce: nonce('2'), expectedHead: merge, expectedBase: base});
+  await step('merged', {mergeSha: merge, migrationRunId: migration, migrationConclusion: 'success'});
+  await step('awaiting_production', {});
+  const live = commit => ({environment: 'production', url: 'https://widgets.example.com/', commitSha: merge, runtimeCommit: commit, defaultHead: commit, containsMerge: true});
+  await step('live_verifying', live(merge));
+  const proof = (commit, play = true, of = hash) => ({acceptance: {...passed, headSha: commit, url: 'https://widgets.example.com/demo', definition: {hash: of, live: [{name: 'play', passed: play}]}}});
+  await assert.rejects(step('released', proof(merge, false)), /OUTCOMES_UNPROVEN: R1/, 'a failed check');
+  await assert.rejects(step('released', proof(later)), /EVIDENCE_INVALID/, 'a check of another revision');
+  await assert.rejects(step('released', proof(merge, true, '0'.repeat(64))), /OUTCOMES_UNPROVEN: R1/, 'a check of another definition');
+  // The deployment succeeded and its verification failed for good.
+  await db.query("select public.project_release_fail($1,$2,'live_acceptance_failed','{}',null)", [id, release.lease]);
+  assert.equal(await state(), 'blocked');
+  for (const recovery of ['project_standing_resume_due()', 'discover_recovery_cases()', 'claim_work_project()', 'project_release_claim(60)']) await scalar(db, 'select public.' + recovery + ' r');
+  assert.equal(await state(), 'blocked', 'no schedule takes it up');
+  await assert.rejects(direct(), /COMPLETION_UNPROVEN/);
+  await db.query("select public.project_release_retry($1,'its cause is resolved')", [id]);
+  release = await claim();
+  await step('live_verifying', live(later));
+  await step('released', proof(later));
+  assert.equal(await state(), 'completed', 'the proof completes it, in the same transaction');
+  await db.query("select public.project_release_record($1,$2,'impediment','{\"kind\":\"issue_update_unavailable\"}',null)", [id, release.lease]);
+  await db.query("select public.project_release_record($1,$2,'published','{}','Complete.')", [id, release.lease]);
 }
 const sha = n => n.toString(16).padStart(2, '0').repeat(20);
 
