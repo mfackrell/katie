@@ -126,6 +126,8 @@ export async function confineContext(context, origin, {deployed, deadline, denie
   // WebSockets are unnecessary for acceptance and could bypass HTTP routing.
   await context.routeWebSocket('**/*', socket => { denied.push('WebSocket blocked'); socket.close(); });
 }
+// What the workspace shows instead of a page while no session can be opened (components/chat-session-gate.tsx).
+const SESSION_GATE = '[data-session-gate="unavailable"]';
 export async function runScenarios(contract, origin, { executablePath, timeout = TOTAL_MS - 15_000, deployed = false, cookies = [], proxy, visualProfile, profile, perception = !deployed, excused, observe, cache = new Map(), control = false, browser: shared, signals } = {}) {
   validateContract(contract);
   const platform = validatePlatformFindings(excused);
@@ -283,7 +285,12 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
           // not measured is assumed to have passed.
           const expired = !error.visual && outOfTime(deadline), original = String(error.message);
           const message = (expired && !original.startsWith('budget-exceeded') ? budgetExceeded('during this scenario') + ' (' + original.slice(0, 300) + ')' : original).slice(0, 600);
-          report(false, message, error.visual ? null : {...(current ?? {step:null,action:null,selector:null}), message});
+          // The page stopped at the workspace's session gate (a test copy without the identity service), so what it shows
+          // only within a session never appeared. Such a failure says so; it stays a failure (see the release phase).
+          const absent = async selector => await page.locator(selector).count().catch(() => 1) === 0;
+          const sessionUnavailable = !error.visual && !denied.length && current?.action !== 'goto' && Boolean(current?.selector)
+            && await absent(current.selector) && !await absent(SESSION_GATE);
+          report(false, message, error.visual ? null : {...(current ?? {step:null,action:null,selector:null}), message, ...(sessionUnavailable ? {sessionUnavailable} : {})});
         }
       }
       finally {
@@ -374,6 +381,7 @@ export function assembleMatrixReport(contract,profiles,results,{budgetMs,seconds
     const key=JSON.stringify([failure.step,failure.action,failure.selector,failure.message]);
     if(!functional.has(key))functional.set(key,{...failure,profiles:[]});
     functional.get(key).profiles.push(result.profile.id);
+    if(!failure.sessionUnavailable)delete functional.get(key).sessionUnavailable;
    }
    // Findings made before a scenario stopped are real and reported with it.
    for(const issue of record?.issues??[])visual.push({profile:result.profile.id,issue});
@@ -388,7 +396,8 @@ export function assembleMatrixReport(contract,profiles,results,{budgetMs,seconds
   const folded=foldFindings(grouped,profiles);
   if(folded.length)segments.push('Rendered visual acceptance failed: '+folded[0],...folded.slice(1));
   if(!segments.length)return{name:scenario.name,passed:true,detail:'Approved rendered application assertions passed in '+describeProfiles(profiles)};
-  return{name:scenario.name,passed:false,detail:boundedJoin(segments,DETAIL_LIMIT)};
+  const unseen=functional.size>0&&!visual.length&&[...functional.values()].every(failure=>failure.sessionUnavailable);
+  return{name:scenario.name,passed:false,detail:boundedJoin(segments,DETAIL_LIMIT),...(unseen?{sessionUnavailable:true}:{})};
  });
  // One entry per finding across scenarios, for structured consumers.
  const issues=[];

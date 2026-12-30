@@ -4,9 +4,10 @@
 // control render are on, as on the deployed path.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {createServer as createNetServer} from 'node:net';
-import {acceptanceUnits,runAcceptanceUnits,classifyInfrastructure} from '../scripts/project-browser-engine.mjs';
+import {acceptanceUnits,assembleMatrixReport,runAcceptanceUnits,classifyInfrastructure} from '../scripts/project-browser-engine.mjs';
 import {VISUAL_PROFILES} from '../scripts/project-visual-check.mjs';
 
 const PROFILES=['mobile-390-dark','desktop-dark'].map(id=>VISUAL_PROFILES.find(p=>p.id===id));
@@ -94,6 +95,24 @@ test('a failed assertion is a COMPLETE product failure',{timeout:240_000},async(
   assert.equal(scenario.result.check.passed,false);
   assert.match(scenario.result.check.detail,/Rendered text does not equal/);
  });
+});
+
+test('a check that failed at the session gate says so and stays a failure; any other failure does not',{timeout:240_000},async()=>{
+ const profile=PROFILES[0],c={path:'/project',scenarios:[{name:'Home',steps:[{action:'expectText',selector:'#home',value:'Welcome'}]}]};
+ const gate=(style='')=>`<p data-session-gate="unavailable" style="${style}">Session unavailable</p>`;
+ assert.match(readFileSync('components/chat-session-gate.tsx','utf8'),/if\(state==='error'\)return <main role="alert" data-session-gate="unavailable"/);
+ const unit=content=>withApp({content},async origin=>(await units(c,origin,{profiles:[profile]})).get('scenario-matrix:'+profile.id+':0').result);
+ const report=(...results)=>assembleMatrixReport(c,VISUAL_PROFILES.slice(0,results.length),results.map((result,i)=>({profile:VISUAL_PROFILES[i],checks:[result.check],records:[result.record]})),{budgetMs:1,seconds:0}).checks[0];
+ const gated=await unit(gate()),missing=await unit('<p>Nothing here</p>');
+ assert.deepEqual([report(gated).passed,report(gated).sessionUnavailable],[false,true]);
+ assert.equal(report(missing).sessionUnavailable,undefined);
+ // Wrong content that is on the page, or something unreadable on it, is the product's.
+ assert.equal(report(await unit(gate()+'<p id="home">Wrong</p>')).sessionUnavailable,undefined);
+ const pale=report(await unit(gate('color:#333')));
+ assert.match(pale.detail,/Rendered visual acceptance failed/);assert.equal(pale.sessionUnavailable,undefined);
+ // One profile that failed without the gate decides for the whole check, in either order.
+ const both=[gated,{...missing,record:{...missing.record,failure:{...missing.record.failure,message:gated.record.failure.message}}}];
+ for(const results of [both,[...both].reverse()])assert.equal(report(...results).sessionUnavailable,undefined);
 });
 
 test('a page slower than the invocation deadline is INCONCLUSIVE deadline, never a failure',{timeout:240_000},async()=>{

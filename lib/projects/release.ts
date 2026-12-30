@@ -158,7 +158,7 @@ export type ReleaseDeps = {
   /** When this server invocation started (one deployed acceptance step needs up to DEPLOYED_ACCEPTANCE_POLICY.browserBudgetMs of it). */
   startedAt: number;
 };
-type Acceptance = {passed: boolean; checks: {name: string; passed: boolean; detail: string}[]} & Record<string, unknown>;
+type Acceptance = {passed: boolean; checks: {name: string; passed: boolean; detail: string; sessionUnavailable?: true}[]} & Record<string, unknown>;
 export type AcceptanceProgress = {state: 'pending' | 'unavailable'; reason: string | null; detail: string};
 const progressOf = (value: Acceptance | AcceptanceProgress): AcceptanceProgress | null =>
   !('checks' in value) && ((value as AcceptanceProgress).state === 'pending' || (value as AcceptanceProgress).state === 'unavailable') ? value as AcceptanceProgress : null;
@@ -669,8 +669,21 @@ async function qualifying(ctx: Ctx): Promise<number> {
   if (!preview) return ctx.policy.pollSeconds.preview;
   const project = await ctx.project(), contract = project.spec!.finalContract, url = new URL(contract.path, preview.url).href;
   return accept(ctx, 'preview', r.integration_sha!, url,
-    () => ctx.deps.acceptance({url, headSha: r.integration_sha!, deploymentId: preview.deploymentId, statusId: preview.statusId}, contract, project.id),
+    async () => shownBeforeProduction(
+      await ctx.deps.acceptance({url, headSha: r.integration_sha!, deploymentId: preview.deploymentId, statusId: preview.statusId}, contract, project.id),
+      Boolean(await ctx.deps.definition(project.id))),
     acceptance => ({deploymentId: preview.deploymentId, statusId: preview.statusId, url, acceptance}));
+}
+
+// A Preview has no identity service, so what a page shows only within a session cannot be seen there. Such a check is
+// left to the live verification, which runs the same contract on production before anything counts as released. That
+// verification needs the definition of done; without one, and for every other failure, the check fails here.
+function shownBeforeProduction(result: Acceptance | AcceptanceProgress, defined: boolean): Acceptance | AcceptanceProgress {
+  if (progressOf(result)) return result;
+  const acceptance = result as Acceptance, failed = acceptance.checks.filter(check => !check.passed);
+  if (acceptance.passed || !defined || !failed.length || !failed.every(check => check.sessionUnavailable)) return acceptance;
+  return {...acceptance, passed: true, checks: acceptance.checks.filter(check => check.passed),
+    onlyOnProduction: failed.map(({name, detail}) => ({name, detail}))};
 }
 
 async function previewVerified(ctx: Ctx): Promise<number> {

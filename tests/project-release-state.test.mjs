@@ -129,7 +129,7 @@ function world(options = {}) {
       if (a.p_to === 'integrating') return set({...base, dispatch_phase: 'integrate', dispatch_nonce: e.nonce, dispatch_count: 1, dispatched_at: iso()});
       if (a.p_to === 'qualifying') return set({...base, base_sha: e.baseSha, integration_sha: e.integrationSha, integration_branch: e.integrationBranch,
         pr_number: e.prNumber, default_branch: e.defaultBranch, qualifying_at: iso(), acceptance_attempts: 0});
-      if (a.p_to === 'preview_verified') { assert.equal(e.acceptance.headSha, INTEGRATION); return set({...base, acceptance_attempts: 0}); }
+      if (a.p_to === 'preview_verified') { assert.equal(e.acceptance.headSha, INTEGRATION); assert.equal(e.acceptance.passed, true); return set({...base, acceptance_attempts: 0, preview_acceptance: e.acceptance}); }
       if (a.p_to === 'merging') return set({...base, dispatch_phase: 'merge', dispatch_nonce: e.nonce, dispatch_count: 1, dispatched_at: iso(), merging_at: iso()});
       if (a.p_to === 'merged') return set({...base, migration_run_id: e.migrationRunId});
       if (a.p_to === 'awaiting_production') return set({...base, awaiting_production_at: iso()});
@@ -464,6 +464,29 @@ test('release: a failing Preview acceptance of the integration commit is bounded
   assert.equal(w.row.failure_reason, 'preview_acceptance_failed');
   assert.equal(w.acceptanceCalls.length, RELEASE_POLICY.maxAcceptanceAttempts);
   assert.equal(w.dispatches.filter(d => d.phase === 'merge').length, 0);
+});
+
+test('release: what a Preview without sessions cannot show is left to the live verification of the same contract, and only that', async () => {
+  const check = (name, passed, sessionUnavailable) => ({name, passed, detail: passed ? 'ok' : 'waiting for #home', ...sessionUnavailable ? {sessionUnavailable} : {}});
+  const run = async (checks, definition) => {
+    const w = world();
+    if (definition === null) w.definition = null;
+    await w.until('qualifying');
+    w.qualification = {status: 'completed', conclusion: 'success'};
+    const result = {version: 1, projectId: PROJECT, contractHash: digest(CONTRACT), headSha: INTEGRATION, deploymentId: 7, statusId: 8,
+      url: 'https://widgets-abcdefghi-team.vercel.app' + CONTRACT.path, passed: false, checks};
+    w.previewResults = [result, result, result];
+    for (let i = 0; i < 6 && w.row.state === 'qualifying'; i++) await w.tick();
+    return w;
+  };
+  const w = await run([check('opens', true), check('home', false, true)]);
+  assert.notEqual(w.row.state, 'failed');
+  assert.equal(w.row.preview_acceptance.passed, true);
+  assert.deepEqual(w.row.preview_acceptance.checks.map(({name}) => name), ['opens']);
+  assert.deepEqual(w.row.preview_acceptance.onlyOnProduction, [{name: 'home', detail: 'waiting for #home'}]);
+  // Any other failure, or no definition of done that the live verification would prove, fails on the Preview as before.
+  for (const refused of [await run([check('opens', false), check('home', false, true)]), await run([check('home', false, true)], null)])
+    assert.equal(refused.row.failure_reason, 'preview_acceptance_failed');
 });
 
 test('release: an acceptance deadline or infrastructure fault is never a product failure; its bound ends typed as infrastructure', async () => {
