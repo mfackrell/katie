@@ -25,6 +25,7 @@ test("clear instructions to edit Katie source are eligible for managed developme
     "Update your codebase to fix the bug",
   ]) {
     assert.equal(intents.selfCodeChangeIntent(message), true, message);
+    assert.equal(intents.startProjectIntent(message), true, message);
   }
 });
 
