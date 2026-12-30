@@ -513,7 +513,7 @@ export function buildManagementDecisionContext(input:Inputs,limit=DEFAULT_MISSIO
  const milestoneContract=(currentMilestone as ManagementRow|undefined)?.contract;
  const finalContractProjection=finalContract!=null&&JSON.stringify(finalContract)===JSON.stringify(milestoneContract)
   ?{$ref:'#/project/approvedContract/currentMilestone/contract'}:finalContract;
- const currentProject={objective:project.objective,phase:project.phase,approved_hash:project.approved_hash,
+ const currentProject={objective:project.objective,...(project.ownerChange?{ownerChange:project.ownerChange}:{}),phase:project.phase,approved_hash:project.approved_hash,
   verified_sha:project.verified_sha,deadline:project.deadline, milestoneIndex:project.milestone_index,
   ...(project.phase==='development'&&project.approved_hash===project.approval_hash&&project.approved_hash&&spec?{approvedSpecification:spec}:{}),
   approvedContract:spec?{requirements:spec.requirements,allowedPaths:spec.allowedPaths,

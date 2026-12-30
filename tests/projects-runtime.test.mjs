@@ -344,7 +344,7 @@ test('the coder of every project reads the owner outcome, its milestone and the 
   assert.deepEqual(context,{...binding,organizationVersion:1,originalUserOutcome:`ORIGINAL USER OUTCOME (authoritative):\n${p.objective}\nKeyboard as well.`,
    approvedMilestone:{title:stage.title,...(profile==='software'?{summary:plan.summary}:{}),instruction:stage.instruction,requirements:plan.requirements,allowedPaths:plan.allowedPaths,...(shown?{unresolvedFindings:shown}:{})},
    ...(profile==='game'?{game,gameFinal:index===1}:{})});
-  assert.deepEqual(db.reads,['mission_assignments:mission_id','project_runs:*','work_projects:*','agent_missions:project_evidence','project_definitions:definition']);
+  assert.deepEqual(db.reads,['mission_assignments:mission_id','project_runs:*','work_projects:*','agent_missions:project_evidence','project_definitions:definition,source,owner_message']);
   // The dispatch reads the context a second time and compares the two texts.
   assert.equal(JSON.stringify(await read('job')),JSON.stringify(context));
  }
@@ -361,6 +361,10 @@ test('the coder reads the whole frozen definition of done, also the checks that 
  assert.match(unresolvedFindings,/lost/);
  assert.deepEqual([definitionOfDone.outcomes,definitionOfDone.live],[[definition.outcomes[0].criteria],live]);
  assert.match(definitionOfDone.rule,/also those that pass today/);
+ assert.equal('ownerChange' in definitionOfDone,false);
+ rows.project_definitions=[{project_id:id,definition,source:'owner_amendment',owner_message:'Use one stronger model.'}];
+ const {ownerChange}=(await contextOf(rows).read('job')).approvedMilestone.definitionOfDone;
+ assert.equal(ownerChange.message,'Use one stronger model.');assert.match(ownerChange.rule,/these words of the owner and the criteria decide/);
  rows.project_definitions=Error('connection timeout');
  await assert.rejects(contextOf(rows).read('job'),/Definition of done unavailable: connection timeout/);
 });

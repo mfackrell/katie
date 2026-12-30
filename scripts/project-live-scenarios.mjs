@@ -69,7 +69,12 @@ export async function runLiveScenario(scenario,origin,{deadline,run,cookies=[],s
    switch(step.action){
     case'goto':await page.goto(origin+fill(step.path),{waitUntil:'domcontentloaded',timeout:Math.min(30_000,left())});await page.waitForLoadState('networkidle',{timeout:Math.min(8000,left())}).catch(()=>{});break;
     case'click':await page.locator(fill(step.selector)).click({timeout:ms});note(step,'clicked');break;
-    case'fill':await page.locator(fill(step.selector)).fill(fill(step.value),{timeout:ms});note(step,fill(step.value));break;
+    case'fill':{
+     // A dropdown takes one of its options, by value or text, as a person would choose it.
+     const target=page.locator(fill(step.selector)),value=fill(step.value);
+     if(await target.evaluate(e=>e.tagName==='SELECT',null,{timeout:ms}))await target.selectOption(value,{timeout:ms});
+     else await target.fill(value,{timeout:ms});
+     note(step,value);break;}
     case'clickAny':{
      const chosen=await poll(wait,async()=>{
       for(const s of step.selectors){const target=page.locator(fill(s)).first();if(await target.isVisible()&&await target.isEnabled()){await target.click({timeout:Math.min(3000,left())});return{ok:true,seen:s};}}

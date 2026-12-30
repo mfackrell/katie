@@ -2028,7 +2028,7 @@ independent review judges it against the owner's words, and the approval of the 
 changes. Only `project_definition_amend`, with the owner's own message, adds a version.
 
 A live check (`scripts/project-live-contract.mjs`, `scripts/project-live-scenarios.mjs`) runs on production after the
-deployment: it uses the product as a person would and then reads the result. A check that only finds an element, reads
+deployment: it uses the product as a person would and then reads the result; `fill` also chooses an option of a dropdown. A check that only finds an element, reads
 before it acts or accepts any text is refused. Where a check needs the owner signed in, the server makes a session for
 that one check and ends it afterwards, and only while `owner_live_check_grants` holds the owner's permission; without
 it the release waits, says so once, and does not time out. What a check created is undone by its `cleanup`, whether it
@@ -2042,7 +2042,8 @@ the database compares the recorded results with every outcome (`PROJECT_RELEASE_
   findings (`project_release_return`), once per outcome. The second failure of the same outcome stops and is reported.
 - The coder and the reviewer of every run read the whole frozen definition, the criteria and the live checks, beside the
   findings of a repair (`definitionForCoding` in `lib/projects/store.ts`). A repair that reads only what failed can
-  break what passed.
+  break what passed. After an amendment everyone who builds, reviews or accepts the work also reads the owner's words
+  (`ownerChange`), which decide where the earlier objective, plan or package says something else.
 - A completed project stays completed (`PROJECT_COMPLETION_TERMINAL`). It returns to work only through such a recorded
   failure. No resume, schedule or recovery can start it.
 - An amendment of a released project verifies the live result again. No development starts unless that fails.

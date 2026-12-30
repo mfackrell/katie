@@ -23,7 +23,7 @@ let current;
 const client = {
   from(table) {
     const filters = [], {p, saved, components, reads} = current, q = {select: () => q, eq: (key, value) => { filters.push([key, value]); return q; }, single: () => q, maybeSingle: () => q,
-      then: (ok, no) => Promise.resolve({work_projects: () => p, project_organization_plans: () => saved, project_organization_nodes: () => filters.some(([key, value]) => key === 'status' && value === 'accepted') ? components : {id: 'root'}}[table]())
+      then: (ok, no) => Promise.resolve({work_projects: () => p, project_definitions: () => [], project_organization_plans: () => saved, project_organization_nodes: () => filters.some(([key, value]) => key === 'status' && value === 'accepted') ? components : {id: 'root'}}[table]())
         .then(data => data instanceof Error ? {data: null, error: {message: data.message}} : {data: structuredClone(data), error: null}).then(ok, no)};
     reads.push(table);
     return q;

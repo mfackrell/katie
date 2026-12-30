@@ -1,7 +1,7 @@
 import { getSupabaseAdminClient } from '@/lib/data/supabase/admin';
 import { rpc, readMission } from '@/lib/missions/store';
 import type { ProjectPlan } from './contract';
-import type { DefinitionOfDone } from './definition-of-done';
+import { ownerChange, type StoredDefinition } from './definition-of-done';
 export type BrowserContract = ProjectPlan['finalContract'];
 export type Context = {
     organizationVersion?:number;
@@ -85,8 +85,9 @@ async function unresolvedFindings(missionId: string): Promise<string | null> { c
  * The frozen definition of done, for the coder and the reviewer of the run. Production is judged by it, so a repair that
  * reads only what failed can break what passed. The criteria and the live checks are given as they are, never shortened.
  */
-async function definitionForCoding(projectId: string): Promise<Record<string, unknown> | null> { const { data, error } = await getSupabaseAdminClient().from('project_definitions').select('definition').eq('project_id', projectId).order('version', { ascending: false }).limit(1).maybeSingle<{ definition: Pick<DefinitionOfDone, 'outcomes' | 'live'> }>(); if (error)
-    throw Error('Definition of done unavailable: ' + error.message); return data ? { rule: 'Frozen. After the release every criterion and every live check here must hold on production, also those that pass today. No change may break, weaken or work around one; a check that reads an answer of the server fixes the shape of that answer.', outcomes: data.definition.outcomes.map(o => o.criteria), live: data.definition.live } : null; }
+async function definitionForCoding(projectId: string): Promise<Record<string, unknown> | null> { const { data, error } = await getSupabaseAdminClient().from('project_definitions').select('definition,source,owner_message').eq('project_id', projectId).order('version', { ascending: false }).limit(1).maybeSingle<StoredDefinition>(); if (error)
+    throw Error('Definition of done unavailable: ' + error.message); if (!data)
+    return null; const changed = ownerChange(data); return { rule: 'Frozen. After the release every criterion and every live check here must hold on production, also those that pass today. No change may break, weaken or work around one; a check that reads an answer of the server fixes the shape of that answer.', ...(changed ? { ownerChange: changed } : {}), outcomes: data.definition.outcomes.map(o => o.criteria), live: data.definition.live }; }
 export async function getDevelopmentProjectContext(jobId: string, forDispatch = false): Promise<Context | null> { const db = getSupabaseAdminClient(); const { data: j, error: e } = await db.from('mission_assignments').select('mission_id').eq('id', jobId).maybeSingle<{
     mission_id: string;
 }>(); if (e)

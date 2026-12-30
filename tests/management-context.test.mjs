@@ -43,6 +43,11 @@ test('regression: legacy project-wide evidence overflows 48k while current manag
  assert.equal(ctx.exceptions.length,2);
  assert.equal(ctx.historyReferences.omittedHistoricalAssignments,1);
 });
+test('a manager reads what the owner changed after the plan, and nothing where nothing changed',()=>{
+ const x=fixture(),ownerChange={rule:'These words decide.',message:'Use one stronger model.',criteria:[['One model plays.']]};
+ assert.deepEqual(JSON.parse(buildManagementDecisionContext({...x,project:{...x.project,ownerChange}},48000)).project.ownerChange,ownerChange);
+ assert.equal(buildManagementDecisionContext({...x,project:{...x.project,ownerChange:null}},48000),buildManagementDecisionContext(x,48000));
+});
 test('completed history grows without changing the manager input; latest accepted evidence is selected by provenance',()=>{
  const x=fixture();
  const original=buildManagementDecisionContext(x);

@@ -9,7 +9,7 @@ import {specificationFollowupStage} from '@/lib/missions/specification-followup-
 import {completedSpecificationHandoff} from '@/lib/missions/completed-specification-handoff';
 import {initialDevelopmentScopeCommand} from './initial-development-scope';
 import {
-  completeManagementRows,
+  completeManagementRows,managedOwnerChange,
 } from './organization';
 import {
   buildManagementDecisionContext,managementScope,selectManagementEvidenceIds,pendingWorkerMissionIds,
@@ -33,12 +33,13 @@ export type ManagementContextPreflight={
 // This never calls a model, reserves tokens or mutates database state.
 export async function preflightManagementContext(projectId:string,principalId:string,configuredInputLimit?:number,preparingRetryAssignmentId?:string):Promise<ManagementContextPreflight>{
   const db=getSupabaseAdminClient();
-  const [topology,projectRecord]=await Promise.all([
+  const [topology,projectRecord,changed]=await Promise.all([
     completeManagementRows<ManagementNode>(()=>db.from('project_organization_nodes')
       .select('id,agent_id,kind,management_level,parent_id,area,depth,status,decision_needed')
       .eq('project_id',projectId),'id'),
     db.from('work_projects').select('id,objective,team,approved_hash,approval_hash,verified_sha,phase,deadline,spec,milestone_index,max_cycles,active_mission_id,status')
       .eq('id',projectId).single(),
+    managedOwnerChange(projectId),
   ]);
   if(projectRecord.error||!projectRecord.data)throw Error('Current project contract unavailable');
   const scope=managementScope(topology,principalId);
@@ -159,7 +160,7 @@ export async function preflightManagementContext(projectId:string,principalId:st
       reopenableMissionIds.push(id);
   const exceptions=[...owned,...origin].filter((e,i,a)=>a.findIndex(v=>v.id===e.id)===i);
   const context={
-    principalId,topology,scopedNodes:focused,project,executionTeam:team,
+    principalId,topology,scopedNodes:focused,project:{...project,...(changed?{ownerChange:changed}:{})},executionTeam:team,
     exceptions,bindings,statuses,evidence,evidenceMissions,plans,dependencies,scopeGrants:grants,
     workerContracts:contracts,workPackages:packages,workPackageAttempts:attempts,work,decisions,pendingMissions,currentMissionIds,
     reopenableMissionIds,
