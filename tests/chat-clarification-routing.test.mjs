@@ -651,6 +651,7 @@ test('semantic software-build intake marks a new project even when lexical start
     'Could you put together a web app for inventory planning?',
     'I want you to ship a browser game with local multiplayer.',
     'For this chat, the work I need is a new developer project that repairs intake routing end to end.',
+    'New Developer Orchestrator project: create software intake health checks with routing diagnostics.',
   ]) {
     const result = await run(message);
     assert.equal(result.softwareBuildIntent, true, message);

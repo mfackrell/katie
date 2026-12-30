@@ -19,10 +19,11 @@ export function startProjectIntent(text: string) {
  if(selfCodeChangeIntent(text))return true;
  const normalized=text.trim();
  const lead=normalized.split(/[.!?]\s/,1)[0]??normalized;
- const direct=/^\s*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:build|create|develop|recreate|re-create|make|implement|launch|start|deliver|ship|commission|put together)\b/i.test(normalized);
+ const direct=/^\s*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:build|create|develop|recreate|re-create|make|implement|launch|start|deliver|ship|commission|put together)\b/i.test(normalized)
+  || /^\s*(?:new|next)\s+(?:developer\s+orchestrator\s+)?project\b/i.test(normalized);
  const desire=/^\s*I (?:want|need|would like)\b/i.test(normalized) && !/\b(?:to know|to learn|to understand)\b/i.test(lead);
- const assignment=/^\s*(?:the|this)\s+(?:work|task|thing)\s+I\s+(?:want|need)\b.{0,48}\b(?:is|to)\b/i.test(lead)
-  || /^\s*what\s+I\s+(?:want|need)\b.{0,48}\b(?:is|to)\b/i.test(lead);
+ const assignment=/^\s*(?:(?:for\s+this\s+chat|for\s+this\s+conversation|here)[,:]?\s+)?(?:the|this)\s+(?:work|task|thing)\s+I\s+(?:want|need)\b.{0,48}\b(?:is|to)\b/i.test(lead)
+  || /^\s*(?:(?:for\s+this\s+chat|for\s+this\s+conversation|here)[,:]?\s+)?what\s+I\s+(?:want|need)\b.{0,48}\b(?:is|to)\b/i.test(lead);
  const artifact=/^(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:I (?:want|need|would like)(?: you to)?|create|make|develop|prepare|write|give|provide)\s+(?:me\s+)?(?:(?:a|an|the|project|technical|design|status)\s+)*(?:summary|report|explanation|overview|proposal|plan|architecture|tutorial|guide|analysis)\b/i.test(normalized);
  const nonAction=/\b(?:explain|understand|learn|discuss|describe|summari[sz]e|summary|report|overview|proposal|tutorial|guide|analysis|inspect|review|audit|compare)\b/i.test(lead)
   || /\b(?:if|suppose|imagine)\b.{0,80}\b(?:asked|ask|requested|request|want|wanted)\b/i.test(lead)
