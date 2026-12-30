@@ -18,16 +18,6 @@ export type GameAction =
   | { type: 'setMode'; mode: 'two_player' | 'vs_ai' }
   | { type: 'aiPlayPending' };
 
-export function legalMoves(board: ReadonlyArray<Cell>): number[] {
-  const moves: number[] = [];
-  for (let index = 0; index < board.length; index += 1) {
-    if (board[index] === '') {
-      moves.push(index);
-    }
-  }
-  return moves;
-}
-
 const WIN_LINES: ReadonlyArray<ReadonlyArray<number>> = [
   [0, 1, 2],
   [3, 4, 5],
@@ -111,7 +101,7 @@ export function transition(state: GameState, action: GameAction): GameState {
     };
   }
 
-  const isDraw = legalMoves(nextBoard).length === 0;
+  const isDraw = nextBoard.every((cell) => cell !== '');
   if (isDraw) {
     return {
       ...state,
