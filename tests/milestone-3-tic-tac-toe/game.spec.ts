@@ -131,12 +131,14 @@ describe('milestone 3 tic-tac-toe AI client', () => {
   });
 
   it('sends the default model when caller omits model', async () => {
-    const fetchMock = vi.fn(async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async () => {
       return new Response(JSON.stringify({ outcome: 'success', move: 2 }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
-    });
+      },
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     const requestPayload = {
@@ -148,8 +150,17 @@ describe('milestone 3 tic-tac-toe AI client', () => {
     expect(result).toEqual({ outcome: 'success', move: 2 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    const call = fetchMock.mock.calls[0] as [string, RequestInit];
-    const payload = JSON.parse(call[1].body as string) as {
+    const call = fetchMock.mock.calls.at(0);
+    expect(call).toBeDefined();
+    if (!call) {
+      throw new Error('Expected fetch to have one call');
+    }
+    const requestBody = call[1]?.body;
+    expect(typeof requestBody).toBe('string');
+    if (typeof requestBody !== 'string') {
+      throw new Error('Expected request body to be a JSON string');
+    }
+    const payload = JSON.parse(requestBody) as {
       board: string[];
       legalMoves: number[];
       model: string;
@@ -161,12 +172,14 @@ describe('milestone 3 tic-tac-toe AI client', () => {
   });
 
   it('passes explicit model selection through unchanged', async () => {
-    const fetchMock = vi.fn(async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
+      async () => {
       return new Response(JSON.stringify({ outcome: 'success', move: 3 }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
-    });
+      },
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     await requestAiMove({
@@ -176,8 +189,17 @@ describe('milestone 3 tic-tac-toe AI client', () => {
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const call = fetchMock.mock.calls[0] as [string, RequestInit];
-    const payload = JSON.parse(call[1].body as string) as { model: string };
+    const call = fetchMock.mock.calls.at(0);
+    expect(call).toBeDefined();
+    if (!call) {
+      throw new Error('Expected fetch to have one call');
+    }
+    const requestBody = call[1]?.body;
+    expect(typeof requestBody).toBe('string');
+    if (typeof requestBody !== 'string') {
+      throw new Error('Expected request body to be a JSON string');
+    }
+    const payload = JSON.parse(requestBody) as { model: string };
     expect(payload.model).toBe('openai/gpt-6.2-sol');
   });
 });
