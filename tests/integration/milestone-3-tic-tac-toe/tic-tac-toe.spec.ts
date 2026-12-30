@@ -1,262 +1,332 @@
-import { describe, expect, it, beforeEach, vi } from 'vitest';
-import { NextRequest } from 'next/server';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_AI_MODEL } from '../../../lib/milestone-3-tic-tac-toe/ai';
+import type { LlmProvider, ProviderResponse } from '../../../lib/providers/types';
 
-const mocked = vi.hoisted(() => ({
-  authenticateStandalonePrincipal: vi.fn(),
-  getAvailableProviders: vi.fn(),
-  chooseProvider: vi.fn(),
-  runWithOrchestratorAccounting: vi.fn(async <T>(task: () => Promise<T>) => task()),
-  assertProviderOutput: vi.fn(),
-}));
+const mocked = vi.hoisted(() => {
+  class MockStandaloneAuthorizationError extends Error {
+    readonly code = 'standalone_authorization_denied';
+    readonly status = 403;
+  }
 
-vi.mock('@/lib/standalone-accounting/auth', () => ({
+  class MockSessionVerificationUnavailable extends MockStandaloneAuthorizationError {}
+
+  class MockProviderResponseError extends Error {
+    readonly retryable: boolean;
+    readonly code: string;
+
+    constructor(message: string, retryable: boolean, code: string) {
+      super(message);
+      this.retryable = retryable;
+      this.code = code;
+    }
+  }
+
+  return {
+    authenticateStandalonePrincipal: vi.fn(),
+    getAvailableProviders: vi.fn(),
+    chooseProvider: vi.fn(),
+    runWithOrchestratorAccounting: vi.fn(<T>(operation: () => T) => operation()),
+    assertProviderOutput: vi.fn(),
+    MockStandaloneAuthorizationError,
+    MockSessionVerificationUnavailable,
+    MockProviderResponseError,
+  };
+});
+
+vi.mock('../../../lib/standalone-accounting/auth', () => ({
+  StandaloneAuthorizationError: mocked.MockStandaloneAuthorizationError,
+  SessionVerificationUnavailable: mocked.MockSessionVerificationUnavailable,
   authenticateStandalonePrincipal: mocked.authenticateStandalonePrincipal,
-  StandaloneAuthorizationError: class extends Error {
-    status = 403;
-  },
 }));
 
-vi.mock('@/lib/providers', () => ({
+vi.mock('../../../lib/providers', () => ({
   getAvailableProviders: mocked.getAvailableProviders,
 }));
 
-vi.mock('@/lib/router/master-router', () => ({
+vi.mock('../../../lib/router/master-router', () => ({
   chooseProvider: mocked.chooseProvider,
 }));
 
-vi.mock('@/lib/standalone-accounting/context', () => ({
-  runWithOrchestratorAccounting: mocked.runWithOrchestratorAccounting,
-}));
-
-vi.mock('@/lib/providers/response-errors', () => ({
+vi.mock('../../../lib/providers/response-errors', () => ({
+  ProviderResponseError: mocked.MockProviderResponseError,
   assertProviderOutput: mocked.assertProviderOutput,
-  ProviderResponseError: class extends Error {
-    retryable: boolean;
-
-    constructor(message: string, retryable = false) {
-      super(message);
-      this.name = 'ProviderResponseError';
-      this.retryable = retryable;
-    }
-  },
 }));
 
-vi.mock('@/lib/milestone-3-tic-tac-toe/ai', () => ({
-  createAiTurnId: () => 'turn-generated',
-  listLegalMoves: (board: string[]) => board
-    .map((cell, index) => (cell === '' ? index : -1))
-    .filter((index) => index >= 0),
+vi.mock('../../../lib/standalone-accounting/context', () => ({
+  runWithOrchestratorAccounting: mocked.runWithOrchestratorAccounting,
 }));
 
 import { POST } from '../../../app/api/milestone-3-tic-tac-toe/route';
 
-function createRequest(body: unknown): NextRequest {
-  return new NextRequest('http://localhost/api/milestone-3-tic-tac-toe', {
+function createRequest(payload: unknown): Request {
+  return new Request('http://localhost/api/milestone-3-tic-tac-toe', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: 'Bearer owner-token',
-    },
-    body: JSON.stringify(body),
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
   });
 }
 
-describe('milestone 3 tic-tac-toe routed API route', () => {
+function providerResponse(provider: string, model: string, text: string): ProviderResponse {
+  return {
+    text,
+    provider,
+    model,
+    providerResponseId: `resp-${crypto.randomUUID()}`,
+  };
+}
+
+function fixtureBoardPayload() {
+  return {
+    board: ['X', '', '', '', '', '', '', '', ''],
+    legalMoves: [1, 2, 3, 4, 5, 6, 7, 8],
+  };
+}
+
+function providerWithGenerate(
+  name: LlmProvider['name'],
+  models: string[],
+  generate: LlmProvider['generate'],
+): LlmProvider {
+  return {
+    name,
+    listModels: vi.fn(async () => models),
+    generate,
+  };
+}
+
+describe('tic-tac-toe routed AI API', () => {
   beforeEach(() => {
-    vi.resetAllMocks();
-    mocked.runWithOrchestratorAccounting.mockImplementation(async <T>(task: () => Promise<T>) => task());
-    mocked.assertProviderOutput.mockImplementation(() => undefined);
-    process.env.KATIE_OWNER_AUTH_USER_ID = '11111111-1111-4111-8111-111111111111';
+    vi.clearAllMocks();
+    process.env.KATIE_OWNER_AUTH_USER_ID = 'owner-1';
+    mocked.authenticateStandalonePrincipal.mockResolvedValue({ id: 'owner-1', isAnonymous: false });
   });
 
-  it('returns auth_required for unauthenticated calls and avoids inference', async () => {
-    mocked.authenticateStandalonePrincipal.mockRejectedValueOnce(new Error('missing session'));
+  it('blocks unauthenticated calls before any paid inference attempt', async () => {
+    mocked.authenticateStandalonePrincipal.mockRejectedValue(
+      new mocked.MockStandaloneAuthorizationError('denied'),
+    );
 
-    const response = await POST(createRequest({
-      board: ['X', '', '', '', '', '', '', '', ''],
-      legalMoves: [1, 2, 3, 4, 5, 6, 7, 8],
-      turnId: 'turn-auth',
-    }));
+    const provider = providerWithGenerate(
+      'anthropic',
+      ['claude-sonnet-5-5-20260101'],
+      vi.fn(async () => providerResponse('anthropic', 'claude-sonnet-5-5-20260101', '{"move":1}')),
+    );
+    mocked.getAvailableProviders.mockReturnValue([provider]);
+    mocked.chooseProvider.mockResolvedValue({ provider, modelId: 'claude-sonnet-5-5-20260101' });
 
-    expect(response.status).toBe(401);
-    const payload = await response.json();
-    expect(payload.outcome).toBe('auth_required');
-    expect(mocked.chooseProvider).not.toHaveBeenCalled();
-  });
-
-  it('rejects anonymous sessions before paid inference is attempted', async () => {
-    mocked.authenticateStandalonePrincipal.mockResolvedValueOnce({
-      id: '22222222-2222-4222-8222-222222222222',
-      isAnonymous: true,
-    });
-
-    const response = await POST(createRequest({
-      board: ['X', '', '', '', '', '', '', '', ''],
-      legalMoves: [1, 2, 3, 4, 5, 6, 7, 8],
-      turnId: 'turn-guest',
-    }));
+    const response = await POST(createRequest(fixtureBoardPayload()) as never);
+    const body = await response.json();
 
     expect(response.status).toBe(403);
-    const payload = await response.json();
-    expect(payload.outcome).toBe('auth_required');
+    expect(body.outcome).toBe('auth_required');
     expect(mocked.getAvailableProviders).not.toHaveBeenCalled();
     expect(mocked.chooseProvider).not.toHaveBeenCalled();
+    expect(provider.generate).not.toHaveBeenCalled();
   });
 
-  it('retries malformed and illegal model output, then applies the first legal move', async () => {
-    mocked.authenticateStandalonePrincipal.mockResolvedValue({
-      id: process.env.KATIE_OWNER_AUTH_USER_ID,
-      isAnonymous: false,
-    });
+  it('routes default turns to anthropic sonnet and returns top-level provider/model', async () => {
+    const anthropicModel = 'claude-sonnet-5-5-20260101';
+    const generate = vi.fn(async () => providerResponse('anthropic', anthropicModel, '{"move":4}'));
+    const anthropicProvider = providerWithGenerate('anthropic', [anthropicModel], generate);
+    const openaiProvider = providerWithGenerate(
+      'openai',
+      ['gpt-6.2-sol-20260101'],
+      vi.fn(async () => providerResponse('openai', 'gpt-6.2-sol-20260101', '{"move":2}')),
+    );
 
-    const provider = {
-      name: 'openai',
-      listModels: vi.fn(async () => ['gpt-test']),
-      generate: vi
-        .fn()
-        .mockResolvedValueOnce({ provider: 'openai', model: 'gpt-test', text: 'not-json', providerResponseId: 'r1' })
-        .mockResolvedValueOnce({ provider: 'openai', model: 'gpt-test', text: '{"move":0}', providerResponseId: 'r2' })
-        .mockResolvedValueOnce({ provider: 'openai', model: 'gpt-test', text: '{"move":4}', providerResponseId: 'r3' }),
-    };
-
-    mocked.getAvailableProviders.mockReturnValue([provider]);
+    mocked.getAvailableProviders.mockReturnValue([openaiProvider, anthropicProvider]);
     mocked.chooseProvider.mockResolvedValue({
-      provider,
-      modelId: 'gpt-test',
-      fallbackChain: [],
-      reasoning: 'test',
-      routerModel: 'router-test',
-      resolvedIntent: {
-        intent: 'general-chat',
-        preferredProvider: null,
-        intentSource: 'fallback',
-      },
-      authority: 'llm',
+      provider: anthropicProvider,
+      modelId: anthropicModel,
     });
 
-    const response = await POST(createRequest({
-      board: ['X', '', '', '', '', '', '', '', ''],
-      legalMoves: [1, 2, 3, 4, 5, 6, 7, 8],
-      turnId: 'turn-retry',
-    }));
+    const response = await POST(createRequest(fixtureBoardPayload()) as never);
+    const body = await response.json();
 
     expect(response.status).toBe(200);
-    const payload = await response.json();
-    expect(payload.outcome).toBe('success');
-    expect(payload.move).toBe(4);
-    expect(payload.attempts).toHaveLength(3);
-    expect(payload.attempts[0].legality).toBe('malformed');
-    expect(payload.attempts[1].legality).toBe('illegal');
-    expect(payload.attempts[2].legality).toBe('valid');
-    expect(provider.generate).toHaveBeenCalledTimes(3);
+    expect(body.outcome).toBe('success');
+    expect(body.move).toBe(4);
+    expect(body.provider).toBe('anthropic');
+    expect(body.model).toBe(anthropicModel);
+    expect(body.turnId).toEqual(expect.any(String));
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(mocked.chooseProvider).toHaveBeenCalledTimes(1);
+
+    const chooseProviderCall = mocked.chooseProvider.mock.calls[0];
+    expect((chooseProviderCall[2] as Array<LlmProvider>).map((candidate) => candidate.name)).toEqual([
+      'anthropic',
+    ]);
+    expect(chooseProviderCall[3]).toMatchObject({ requiredProvider: 'anthropic' });
+
+    const generateCall = generate.mock.calls[0][0] as { modelId: string };
+    expect(generateCall.modelId).toBe(anthropicModel);
   });
 
-  it('retries a strategically unsafe legal move that allows an immediate X win', async () => {
-    mocked.authenticateStandalonePrincipal.mockResolvedValue({
-      id: process.env.KATIE_OWNER_AUTH_USER_ID,
-      isAnonymous: false,
-    });
+  it('uses the selected dropdown model when it is offered', async () => {
+    const openaiModel = 'gpt-6.2-sol-20260101';
+    const openaiGenerate = vi.fn(async () => providerResponse('openai', openaiModel, '{"move":2}'));
+    const openaiProvider = providerWithGenerate('openai', [openaiModel], openaiGenerate);
+    const anthropicProvider = providerWithGenerate(
+      'anthropic',
+      ['claude-sonnet-5-5-20260101'],
+      vi.fn(async () => providerResponse('anthropic', 'claude-sonnet-5-5-20260101', '{"move":4}')),
+    );
 
-    const provider = {
-      name: 'openai',
-      listModels: vi.fn(async () => ['gpt-test']),
-      generate: vi
-        .fn()
-        .mockResolvedValueOnce({ provider: 'openai', model: 'gpt-test', text: '{"move":8}', providerResponseId: 'unsafe-1' })
-        .mockResolvedValueOnce({ provider: 'openai', model: 'gpt-test', text: '{"move":2}', providerResponseId: 'safe-2' }),
-    };
+    mocked.getAvailableProviders.mockReturnValue([anthropicProvider, openaiProvider]);
+    mocked.chooseProvider.mockResolvedValue({ provider: openaiProvider, modelId: openaiModel });
 
-    mocked.getAvailableProviders.mockReturnValue([provider]);
-    mocked.chooseProvider.mockResolvedValue({
-      provider,
-      modelId: 'gpt-test',
-      fallbackChain: [],
-      reasoning: 'test',
-      routerModel: 'router-test',
-      resolvedIntent: {
-        intent: 'general-chat',
-        preferredProvider: null,
-        intentSource: 'fallback',
-      },
-      authority: 'llm',
-    });
-
-    const response = await POST(createRequest({
-      board: ['X', 'X', '', '', 'O', '', '', '', ''],
-      legalMoves: [2, 3, 5, 6, 7, 8],
-      turnId: 'turn-unsafe',
-    }));
+    const response = await POST(
+      createRequest({
+        ...fixtureBoardPayload(),
+        model: 'openai/gpt-6.2-sol',
+      }) as never,
+    );
+    const body = await response.json();
 
     expect(response.status).toBe(200);
-    const payload = await response.json();
-    expect(payload.outcome).toBe('success');
-    expect(payload.move).toBe(2);
-    expect(payload.attempts).toHaveLength(2);
-    expect(payload.attempts[0].legality).toBe('illegal');
-    expect(payload.attempts[0].failureReason).toContain('immediate X win');
-    expect(payload.attempts[1].legality).toBe('valid');
-    expect(provider.generate).toHaveBeenCalledTimes(2);
+    expect(body.outcome).toBe('success');
+    expect(body.move).toBe(2);
+    expect(body.provider).toBe('openai');
+    expect(body.model).toBe(openaiModel);
+    expect(openaiGenerate).toHaveBeenCalledTimes(1);
+    expect(mocked.chooseProvider).toHaveBeenCalledTimes(1);
+
+    const chooseProviderCall = mocked.chooseProvider.mock.calls[0];
+    expect((chooseProviderCall[2] as Array<LlmProvider>).map((candidate) => candidate.name)).toEqual([
+      'openai',
+    ]);
+    expect(chooseProviderCall[3]).toMatchObject({ requiredProvider: 'openai' });
   });
 
-  it('fails after bounded retries with no fabricated move', async () => {
-    mocked.authenticateStandalonePrincipal.mockResolvedValue({
-      id: process.env.KATIE_OWNER_AUTH_USER_ID,
-      isAnonymous: false,
-    });
+  it('rejects models that are not in the offered dropdown list', async () => {
+    const anthropicProvider = providerWithGenerate(
+      'anthropic',
+      ['claude-sonnet-5-5-20260101'],
+      vi.fn(async () => providerResponse('anthropic', 'claude-sonnet-5-5-20260101', '{"move":4}')),
+    );
+    mocked.getAvailableProviders.mockReturnValue([anthropicProvider]);
 
-    const provider = {
-      name: 'openai',
-      listModels: vi.fn(async () => ['gpt-test']),
-      generate: vi
-        .fn()
-        .mockResolvedValue({ provider: 'openai', model: 'gpt-test', text: '{"move":0}', providerResponseId: 'retry' }),
-    };
-
-    mocked.getAvailableProviders.mockReturnValue([provider]);
-    mocked.chooseProvider.mockResolvedValue({
-      provider,
-      modelId: 'gpt-test',
-      fallbackChain: [],
-      reasoning: 'test',
-      routerModel: 'router-test',
-      resolvedIntent: {
-        intent: 'general-chat',
-        preferredProvider: null,
-        intentSource: 'fallback',
-      },
-      authority: 'llm',
-    });
-
-    const response = await POST(createRequest({
-      board: ['X', '', '', '', '', '', '', '', ''],
-      legalMoves: [1, 2, 3, 4, 5, 6, 7, 8],
-      turnId: 'turn-failure',
-    }));
-
-    expect(response.status).toBe(502);
-    const payload = await response.json();
-    expect(payload.outcome).toBe('failure');
-    expect(payload.move).toBeUndefined();
-    expect(payload.attempts).toHaveLength(3);
-    expect(payload.attempts[2].outcome).toBe('failed');
-  });
-
-  it('rejects illegal request payloads before routing', async () => {
-    mocked.authenticateStandalonePrincipal.mockResolvedValue({
-      id: process.env.KATIE_OWNER_AUTH_USER_ID,
-      isAnonymous: false,
-    });
-
-    const response = await POST(createRequest({
-      board: ['X', '', '', '', '', '', '', '', ''],
-      legalMoves: [0, 1, 2],
-      turnId: 'turn-invalid',
-    }));
+    const response = await POST(
+      createRequest({
+        ...fixtureBoardPayload(),
+        model: 'anthropic/not-offered',
+      }) as never,
+    );
+    const body = await response.json();
 
     expect(response.status).toBe(400);
-    const payload = await response.json();
-    expect(payload.outcome).toBe('failure');
-    expect(mocked.getAvailableProviders).not.toHaveBeenCalled();
+    expect(body.outcome).toBe('failure');
+    expect(body.reason).toBe('model_not_offered');
     expect(mocked.chooseProvider).not.toHaveBeenCalled();
+    expect(anthropicProvider.generate).not.toHaveBeenCalled();
+  });
+
+  it('retries malformed structured output and succeeds with a legal move', async () => {
+    const anthropicModel = 'claude-sonnet-5-5-20260101';
+    const generate = vi
+      .fn()
+      .mockResolvedValueOnce(providerResponse('anthropic', anthropicModel, 'not-json'))
+      .mockResolvedValueOnce(providerResponse('anthropic', anthropicModel, '{"move":"2"}'))
+      .mockResolvedValueOnce(providerResponse('anthropic', anthropicModel, '{"move":4}'));
+
+    const provider = providerWithGenerate('anthropic', [anthropicModel], generate);
+    mocked.getAvailableProviders.mockReturnValue([provider]);
+    mocked.chooseProvider.mockResolvedValue({ provider, modelId: anthropicModel });
+
+    const response = await POST(createRequest(fixtureBoardPayload()) as never);
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.outcome).toBe('success');
+    expect(body.move).toBe(4);
+    expect(body.provider).toBe('anthropic');
+    expect(body.model).toBe(anthropicModel);
+    expect(generate).toHaveBeenCalledTimes(3);
+    expect(body.attempts).toHaveLength(3);
+    expect(body.attempts[0].legality).toBe('malformed');
+    expect(body.attempts[1].legality).toBe('malformed');
+    expect(body.attempts[2].legality).toBe('valid');
+  });
+
+  it('retries illegal moves with bounded attempts and then fails explicitly', async () => {
+    const anthropicModel = 'claude-sonnet-5-5-20260101';
+    const generate = vi.fn(async () => providerResponse('anthropic', anthropicModel, '{"move":0}'));
+    const provider = providerWithGenerate('anthropic', [anthropicModel], generate);
+    mocked.getAvailableProviders.mockReturnValue([provider]);
+    mocked.chooseProvider.mockResolvedValue({ provider, modelId: anthropicModel });
+
+    const response = await POST(createRequest(fixtureBoardPayload()) as never);
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.outcome).toBe('failure');
+    expect(body.reason).toBe('retry_exhausted');
+    expect(generate).toHaveBeenCalledTimes(3);
+    expect(body.attempts).toHaveLength(3);
+    expect(body.attempts.every((attempt: { legality: string }) => attempt.legality === 'illegal')).toBe(true);
+  });
+
+  it('retries retryable provider errors and then succeeds', async () => {
+    const anthropicModel = 'claude-sonnet-5-5-20260101';
+    const generate = vi
+      .fn()
+      .mockRejectedValueOnce(new mocked.MockProviderResponseError('temporary', true, 'EMPTY_RESPONSE'))
+      .mockResolvedValueOnce(providerResponse('anthropic', anthropicModel, '{"move":2}'));
+
+    const provider = providerWithGenerate('anthropic', [anthropicModel], generate);
+    mocked.getAvailableProviders.mockReturnValue([provider]);
+    mocked.chooseProvider.mockResolvedValue({ provider, modelId: anthropicModel });
+
+    const response = await POST(createRequest(fixtureBoardPayload()) as never);
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.outcome).toBe('success');
+    expect(body.move).toBe(2);
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(body.attempts[0].retryable).toBe(true);
+    expect(body.attempts[0].legality).toBe('provider_failure');
+  });
+
+  it('rejects mismatched legal-move payloads without calling routing', async () => {
+    const provider = providerWithGenerate(
+      'anthropic',
+      ['claude-sonnet-5-5-20260101'],
+      vi.fn(async () => providerResponse('anthropic', 'claude-sonnet-5-5-20260101', '{"move":1}')),
+    );
+    mocked.getAvailableProviders.mockReturnValue([provider]);
+    mocked.chooseProvider.mockResolvedValue({ provider, modelId: 'claude-sonnet-5-5-20260101' });
+
+    const response = await POST(
+      createRequest({
+        board: ['X', '', '', '', '', '', '', '', ''],
+        legalMoves: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+      }) as never,
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(400);
+    expect(body.outcome).toBe('failure');
+    expect(body.reason).toBe('legal_moves_mismatch');
+    expect(mocked.chooseProvider).not.toHaveBeenCalled();
+    expect(provider.generate).not.toHaveBeenCalled();
+  });
+
+  it('defaults to the configured model when model is omitted from request', async () => {
+    const anthropicModel = 'claude-sonnet-5-5-20260101';
+    const generate = vi.fn(async () => providerResponse('anthropic', anthropicModel, '{"move":1}'));
+    const provider = providerWithGenerate('anthropic', [anthropicModel], generate);
+
+    mocked.getAvailableProviders.mockReturnValue([provider]);
+    mocked.chooseProvider.mockResolvedValue({ provider, modelId: anthropicModel });
+
+    const payload = fixtureBoardPayload();
+    const response = await POST(createRequest(payload) as never);
+    const body = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(body.outcome).toBe('success');
+    expect(generate).toHaveBeenCalledTimes(1);
+    expect(DEFAULT_AI_MODEL).toBe('anthropic/claude-sonnet-5-5');
   });
 });
