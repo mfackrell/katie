@@ -309,7 +309,7 @@ test('all increments retain game rules while the final model gate binds to the s
  const {gameFixture}=await import('./fixtures/game-project.mjs');const f=gameFixture();
  const p={...owner,profile:'game',spec:{...plan,game:f.game},milestone_index:0};
  const run={mission_id:'saved-mission',milestone_index:0,binding:{version:1,projectId:id,scopeHash:p.approved_hash,contractHash:'c'.repeat(64),contract}};
- const db={from:table=>({select(){return this;},eq(){return this;},maybeSingle:async()=>({data:table==='mission_assignments'?{mission_id:run.mission_id}:table==='project_runs'?run:p,error:null})})};
+ const db={from:table=>({select(){return this;},eq(){return this;},order(){return this;},limit(){return this;},maybeSingle:async()=>({data:table==='project_definitions'?null:table==='mission_assignments'?{mission_id:run.mission_id}:table==='project_runs'?run:p,error:null})})};
  const {getDevelopmentProjectContext}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db}})('@/lib/projects/store');
  assert.equal((await getDevelopmentProjectContext('job')).game.rules.game.id,'counter-pilot');
  assert.equal((await getDevelopmentProjectContext('job')).gameFinal,false);
@@ -321,7 +321,7 @@ test('all increments retain game rules while the final model gate binds to the s
 function rowsOf(tables){
  const reads=[];
  return{reads,from:table=>{
-  let columns;const wanted=[],q={select:c=>{columns=c;return q;},eq:(key,value)=>{wanted.push([key,value]);return q;},maybeSingle:async()=>{
+  let columns;const wanted=[],q={select:c=>{columns=c;return q;},eq:(key,value)=>{wanted.push([key,value]);return q;},order:()=>q,limit:()=>q,maybeSingle:async()=>{
    reads.push(`${table}:${columns}`);
    if(tables[table] instanceof Error)return{data:null,error:{message:tables[table].message}};
    const row=tables[table].find(row=>wanted.every(([key,value])=>row[key]===value));
@@ -332,7 +332,7 @@ function rowsOf(tables){
 const contextRows=(profile,index,findings,game)=>{
  const p={...owner,profile,organization_version:1,clarifications:'Keyboard as well.',spec:{...plan,...(game?{game}:{})}},binding={version:1,projectId:id,scopeHash:p.approved_hash,baseSha:'c'.repeat(40),baselineSha:p.baseline_sha,allowedPaths:plan.allowedPaths,contractHash:'c'.repeat(64),contract};
  return{p,binding,rows:{mission_assignments:[{id:'job',mission_id:'mission'},{id:'other',mission_id:'other'}],project_runs:[{mission_id:'other',milestone_index:0,binding:null},{mission_id:'mission',milestone_index:index,binding}],work_projects:[p],
-  agent_missions:[{id:'other',project_evidence:{approvedMilestone:{unresolvedFindings:'Findings of another mission'}}},{id:'mission',project_evidence:{approvedMilestone:{index,total:2,unresolvedFindings:findings}}}]}};
+  project_definitions:[],agent_missions:[{id:'other',project_evidence:{approvedMilestone:{unresolvedFindings:'Findings of another mission'}}},{id:'mission',project_evidence:{approvedMilestone:{index,total:2,unresolvedFindings:findings}}}]}};
 };
 const contextOf=rows=>{const db=rowsOf(rows);return{db,read:modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db}})('@/lib/projects/store').getDevelopmentProjectContext};};
 test('the coder of every project reads the owner outcome, its milestone and the findings its repair started with',async()=>{
@@ -344,13 +344,25 @@ test('the coder of every project reads the owner outcome, its milestone and the 
   assert.deepEqual(context,{...binding,organizationVersion:1,originalUserOutcome:`ORIGINAL USER OUTCOME (authoritative):\n${p.objective}\nKeyboard as well.`,
    approvedMilestone:{title:stage.title,...(profile==='software'?{summary:plan.summary}:{}),instruction:stage.instruction,requirements:plan.requirements,allowedPaths:plan.allowedPaths,...(shown?{unresolvedFindings:shown}:{})},
    ...(profile==='game'?{game,gameFinal:index===1}:{})});
-  assert.deepEqual(db.reads,['mission_assignments:mission_id','project_runs:*','work_projects:*','agent_missions:project_evidence']);
+  assert.deepEqual(db.reads,['mission_assignments:mission_id','project_runs:*','work_projects:*','agent_missions:project_evidence','project_definitions:definition']);
   // The dispatch reads the context a second time and compares the two texts.
   assert.equal(JSON.stringify(await read('job')),JSON.stringify(context));
  }
  // A game plan that was saved before games had registered rules is still a game: its coder reads what it always read.
  const {rows}=contextRows('game',1,null),{approvedMilestone,...older}=await contextOf(rows).read('job');
  assert.deepEqual([Object.keys(approvedMilestone),'game' in older],[['title','instruction','requirements','allowedPaths'],false]);
+});
+test('the coder reads the whole frozen definition of done, also the checks that pass today',async()=>{
+ const live=[{name:'One answer names its model',signedIn:true,steps:[{action:'expectResponse',path:'/api/move',pattern:'"provenance"'}]},{name:'A full game',signedIn:true,steps:[{action:'expectText',selector:'#status',value:'Draw'}]}];
+ const definition={context:[2],outcomes:[{statements:[1],criteria:['The answer names the model.','The game is not lost.'],verify:[{live:'A full game'}]}],live};
+ const {rows}=contextRows('software',1,'TARGETED REPAIR ONLY. Fix these findings:\n1. A full game: lost');
+ rows.project_definitions=[{project_id:'another',definition:{outcomes:[],live:[]}},{project_id:id,definition}];
+ const {definitionOfDone,unresolvedFindings}=(await contextOf(rows).read('job')).approvedMilestone;
+ assert.match(unresolvedFindings,/lost/);
+ assert.deepEqual([definitionOfDone.outcomes,definitionOfDone.live],[[definition.outcomes[0].criteria],live]);
+ assert.match(definitionOfDone.rule,/also those that pass today/);
+ rows.project_definitions=Error('connection timeout');
+ await assert.rejects(contextOf(rows).read('job'),/Definition of done unavailable: connection timeout/);
 });
 test('a coder is told no milestone that is not approved, and no repair without its findings',async()=>{
  for(const change of [({p})=>{p.approved_hash=null;},({p})=>{p.approved_hash='d'.repeat(64);},({p})=>{p.spec=null;},({rows})=>{rows.project_runs[1].milestone_index=2;},({rows})=>{rows.project_runs[1].milestone_index=-1;}]){
