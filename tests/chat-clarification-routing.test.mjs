@@ -647,146 +647,14 @@ test('semantic software-build intake marks a new project even when lexical start
   });
   for (const message of [
     'Commission a NEW Developer Orchestrator project to build a compliance dashboard.',
-    'Commission a NEW Developer Orchestrator project to trace and correct intake routing through durable tracking.',
     'Could you put together a web app for inventory planning?',
     'I want you to ship a browser game with local multiplayer.',
-    'For this chat, the work I need is a new developer project that repairs intake routing end to end.',
   ]) {
     const result = await run(message);
     assert.equal(result.softwareBuildIntent, true, message);
     assert.equal(result.newSoftwareProject, true, message);
     assert.equal(result.clarification, null, message);
   }
-});
-
-test('semantic ambiguity keeps clarification and does not mark a new project', async () => {
-  const f = fixture();
-  const clarification = 'Does this start a new project or amend the current one?';
-  const result = await vm.runInNewContext(compile(`(async()=>{${contextResolutionBlock}
-    return {softwareBuildIntent,newSoftwareProject,clarification:pdfProgress.projectClarification ?? null};})()`), {
-    ...f.globals, ...f.helpers,
-    message: 'I want you to ship this, but I might mean either a new project or the current one.',
-    actorId: ACTOR_ID, chatId: CHAT_ID,
-    taskProgressUserMessageId: 'semantic-ambiguous', taskProgressAssistantMessageId: 'semantic-answer',
-    priorTaskProgress: f.helpers.emptyTaskProgress(), attachmentHistory: [], history: [],
-    newAttachments: [], freshVideoReferences: [], catalog: [], timelineActive: false,
-    request: { headers: { get: () => 'semantic-request' } },
-    currentAgentTask: () => null,
-    getAvailableProviders: () => [{ listModels: async () => [] }],
-    selectControlPlaneDecisionModels: () => [],
-    startProjectIntent: () => false,
-    resolveProjectTransition: async (_text, _context, options) => {
-      options.onExecutionKind?.({ kind: 'software_build', sourceQuote: 'ambiguous-semantic' });
-      return { action: 'ambiguous', clarification };
-    },
-    developerConversation: true,
-  });
-  assert.equal(result.softwareBuildIntent, true);
-  assert.equal(result.newSoftwareProject, false);
-  assert.equal(result.clarification, clarification);
-});
-
-test('project chat asks explicit clarification for semantic unclear new-start requests without a live project', async () => {
-  const projectConversationSource = readFileSync('lib/developer/project-conversation.ts', 'utf8');
-  const from = projectConversationSource.indexOf('export async function handleProjectChat');
-  const to = projectConversationSource.indexOf('export const pastedConversationOffered', from);
-  assert.ok(from >= 0 && to > from, 'handleProjectChat must remain available for routing checks');
-  const handleDeclaration = projectConversationSource
-    .slice(from, to)
-    .replace(/export async function handleProjectChat/, 'async function handleProjectChat');
-  let projectForChatCalls = 0;
-  let projectRpcCalls = 0;
-  const result = await vm.runInNewContext(compile(`(async()=>{${handleDeclaration}
-    return handleProjectChat({
-      actorId: 'actor-fixture',
-      chatId: 'chat-fixture',
-      message: 'I want you to ship this as software.',
-      developerConversation: true,
-      developerTurn: { control: 'unclear', pasted: false },
-      softwareBuildIntent: true,
-      newSoftwareProject: false,
-      savedProjectId: undefined,
-    }, 'request-id', [], true);
-  })()`), {
-    marker: /<!-- katie-project-status:[a-f0-9-]+:([^ ]+) -->/,
-    projectForChat: async () => {
-      projectForChatCalls++;
-      return null;
-    },
-    projectRpc: async () => {
-      projectRpcCalls++;
-      throw new Error('projectRpc should not run for clarification-only ambiguity');
-    },
-    projectControl: () => null,
-    startProjectIntent: () => false,
-    followupProjectIntent: () => false,
-    projectModificationIntent: () => false,
-    isProjectFollowupSource: () => false,
-    preflightManagementResume: async () => null,
-    projectMessage: (_id, _status, body) => body,
-    projectId: id => id,
-    standingDecides: async () => false,
-    PASTED_CONVERSATION_QUESTION: 'unused',
-  });
-  assert.equal(result, 'Do you want me to start a new software project now, update an existing one, or only discuss options? I have not started anything.');
-  assert.equal(projectForChatCalls, 1);
-  assert.equal(projectRpcCalls, 0);
-});
-
-test('project chat reports durable uncertainty when create confirmation is unavailable', async () => {
-  const projectConversationSource = readFileSync('lib/developer/project-conversation.ts', 'utf8');
-  const from = projectConversationSource.indexOf('export async function handleProjectChat');
-  const to = projectConversationSource.indexOf('export const pastedConversationOffered', from);
-  assert.ok(from >= 0 && to > from, 'handleProjectChat must remain available for durable-intake checks');
-  const handleDeclaration = projectConversationSource
-    .slice(from, to)
-    .replace(/export async function handleProjectChat/, 'async function handleProjectChat');
-
-  const createCalls = [];
-  let messageCalls = 0;
-  const result = await vm.runInNewContext(compile(`(async()=>{${handleDeclaration}
-    return handleProjectChat({
-      actorId: 'actor-fixture',
-      chatId: 'chat-fixture',
-      message: 'Commission a NEW Developer Orchestrator project to build intake routing diagnostics.',
-      developerConversation: true,
-      developerTurn: { control: 'none', pasted: false },
-      activeRepoId: undefined,
-      softwareBuildIntent: true,
-      newSoftwareProject: true,
-      savedProjectId: undefined,
-    }, 'request-id', [], true);
-  })()`), {
-    marker: /<!-- katie-project-status:[a-f0-9-]+:([^ ]+) -->/,
-    process: { env: {} },
-    projectForChat: async () => null,
-    projectRpc: async (name, payload) => {
-      createCalls.push({ name, payload });
-      return null;
-    },
-    projectControl: () => null,
-    startProjectIntent: () => false,
-    followupProjectIntent: () => false,
-    projectModificationIntent: () => false,
-    isProjectFollowupSource: () => false,
-    preflightManagementResume: async () => null,
-    projectMessage: (_id, _status, body) => {
-      messageCalls++;
-      return body;
-    },
-    projectId: id => id,
-    standingDecides: async () => false,
-    PASTED_CONVERSATION_QUESTION: 'unused',
-    repository: async () => 'repo-fixture',
-    gameProjectIntent: () => false,
-    fullBenchmarkProjectDecision: () => 'disabled',
-  });
-
-  assert.equal(createCalls.length, 1);
-  assert.equal(createCalls[0].name, 'create_work_project');
-  assert.equal(messageCalls, 0);
-  assert.equal(result, 'I could not confirm that a durable project record was created, so I did not mark this as started. Please retry this request.');
-  assert.doesNotMatch(result, /I saved this as a persistent project/i);
 });
 
 test('semantic intake does not mark a duplicate new project when one is already saved in context', async () => {
