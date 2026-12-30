@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_AI_MODEL, requestAiMove } from '../../lib/milestone-3-tic-tac-toe/ai';
 import {
-  createAiTurnId,
-  listLegalMoves,
-  parseAiTurnHttpResult,
-} from '../../lib/milestone-3-tic-tac-toe/ai';
-import { createInitialState, transition, type GameState } from '../../lib/milestone-3-tic-tac-toe/engine';
+  createInitialState,
+  legalMoves,
+  transition,
+  type GameState,
+} from '../../lib/milestone-3-tic-tac-toe/engine';
 
 const initialTwoPlayerState: GameState = createInitialState();
 
@@ -45,7 +46,7 @@ describe('milestone 3 tic-tac-toe engine', () => {
     expect(state.winner).toBe('');
   });
 
-  it('supports AI mode transitions and reset behavior', () => {
+  it('supports mode transitions and reset behavior without changing turn rules', () => {
     let state = transition(structuredClone(initialTwoPlayerState), {
       type: 'setMode',
       mode: 'vs_ai',
@@ -59,61 +60,124 @@ describe('milestone 3 tic-tac-toe engine', () => {
     expect(state.currentPlayer).toBe('O');
     expect(state.status).toBe("O's turn");
 
+    const pending = transition(state, { type: 'aiPlayPending' });
+    expect(pending).toEqual(state);
+
+    state = transition(state, { type: 'play', index: 4 });
+    expect(state.board[4]).toBe('O');
+    expect(state.currentPlayer).toBe('X');
+    expect(state.status).toBe("X's turn");
+
     const reset = transition(state, { type: 'reset' });
     expect(reset).toEqual({ ...createInitialState(), mode: 'vs_ai' });
   });
 
-  it('derives legal moves from board state', () => {
-    const state = transition(transition(structuredClone(initialTwoPlayerState), { type: 'play', index: 0 }), {
-      type: 'play',
-      index: 4,
+  it('returns legal move indexes from the current board', () => {
+    let state = structuredClone(initialTwoPlayerState);
+
+    expect(legalMoves(state.board)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+
+    state = transition(state, { type: 'play', index: 0 });
+    state = transition(state, { type: 'play', index: 4 });
+    state = transition(state, { type: 'play', index: 8 });
+
+    expect(legalMoves(state.board)).toEqual([1, 2, 3, 5, 6, 7]);
+  });
+});
+
+describe('milestone 3 tic-tac-toe AI client', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('maps middleware session/auth gating errors to auth_required', async () => {
+    const fetchMock = vi.fn(async () => {
+      return new Response(JSON.stringify({ error: 'Session verification unavailable.' }), {
+        status: 503,
+        headers: { 'content-type': 'application/json' },
+      });
     });
-    expect(listLegalMoves(state.board)).toEqual([1, 2, 3, 5, 6, 7, 8]);
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await requestAiMove({
+      board: createInitialState().board,
+      legalMoves: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({
+      outcome: 'auth_required',
+      reason: 'Session verification unavailable.',
+    });
   });
 
-  it('maps HTTP auth responses to explicit auth_required UI outcomes', () => {
-    const parsed = parseAiTurnHttpResult(401, { error: 'Katie session required.' }, 'turn-123');
-    expect(parsed.outcome).toBe('auth_required');
-    if (parsed.outcome !== 'auth_required') {
-      return;
-    }
-    expect(parsed.turnId).toBe('turn-123');
-    expect(parsed.status).toBe(401);
+  it('keeps non-auth 503 payloads as AI failure', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        return new Response(JSON.stringify({ error: 'Provider gateway timeout' }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+
+    const result = await requestAiMove({
+      board: createInitialState().board,
+      legalMoves: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    });
+
+    expect(result).toEqual({ outcome: 'failure', reason: 'ai_failure' });
   });
 
-  it('maps HTTP success responses to structured move payloads', () => {
-    const parsed = parseAiTurnHttpResult(200, {
-      outcome: 'success',
-      turnId: 'turn-200',
-      move: 4,
-      provider: 'openai',
-      model: 'gpt-5',
-      attempts: [],
-    }, 'fallback-turn');
+  it('sends the default model when caller omits model', async () => {
+    const fetchMock = vi.fn(async () => {
+      return new Response(JSON.stringify({ outcome: 'success', move: 2 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
 
-    expect(parsed.outcome).toBe('success');
-    if (parsed.outcome !== 'success') {
-      return;
-    }
-    expect(parsed.move).toBe(4);
-    expect(parsed.turnId).toBe('turn-200');
-    expect(parsed.provider).toBe('openai');
-    expect(parsed.model).toBe('gpt-5');
+    const requestPayload = {
+      board: createInitialState().board,
+      legalMoves: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+    };
+    const result = await requestAiMove(requestPayload);
+
+    expect(result).toEqual({ outcome: 'success', move: 2 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const call = fetchMock.mock.calls[0] as [string, RequestInit];
+    const payload = JSON.parse(call[1].body as string) as {
+      board: string[];
+      legalMoves: number[];
+      model: string;
+    };
+
+    expect(payload.board).toEqual(requestPayload.board);
+    expect(payload.legalMoves).toEqual(requestPayload.legalMoves);
+    expect(payload.model).toBe(DEFAULT_AI_MODEL);
   });
 
-  it('maps HTTP failure responses to explicit failure outcomes', () => {
-    const parsed = parseAiTurnHttpResult(502, {
-      outcome: 'failure',
-      turnId: 'turn-502',
-      message: 'AI move selection failed.',
-      attempts: [],
-    }, 'fallback-turn');
+  it('passes explicit model selection through unchanged', async () => {
+    const fetchMock = vi.fn(async () => {
+      return new Response(JSON.stringify({ outcome: 'success', move: 3 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
 
-    expect(parsed.outcome).toBe('failure');
-    if (parsed.outcome !== 'failure') {
-      return;
-    }
-    expect(parsed.turnId).toBe('turn-502');
-    expect(parsed.message).toContain('AI move selection failed');
+    await requestAiMove({
+      board: createInitialState().board,
+      legalMoves: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+      model: 'openai/gpt-6.2-sol',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const call = fetchMock.mock.calls[0] as [string, RequestInit];
+    const payload = JSON.parse(call[1].body as string) as { model: string };
+    expect(payload.model).toBe('openai/gpt-6.2-sol');
   });
 });
