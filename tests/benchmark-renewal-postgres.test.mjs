@@ -60,6 +60,9 @@ test('Append-only renewal retains expired authority, hydrates without spending, 
    '20261026120000_project_completion_control.sql','20261102130000_project_assessment_source_binding.sql','20261027172000_specification_lifecycle_recovery.sql','20261028135500_benchmark_bounded_assessment.sql',
    '20261028180638_specification_draft_history.sql','20261028180911_benchmark_owner_continuation.sql','20261028181030_continuation_specification_scheduler.sql'])
    await db.query(readFileSync('supabase/migrations/'+file,'utf8'));
+  // Management reads what the owner changed; this old schema has no such change.
+  await db.query(readFileSync('supabase/migrations/20261229190000_definition_of_done.sql','utf8')
+   .match(/create table if not exists public\.project_definitions\([\s\S]*?\n\);/)[0]+'grant select on project_definitions to service_role');
   await db.query(`create table provider_health(provider_name text primary key,status text,reason text,failure_count int,blocked_until timestamptz,updated_at timestamptz);grant all on provider_health to service_role`);
   await db.query('alter default privileges in schema public grant all on tables to service_role');
   for(const file of ['20261028210800_provider_availability_recovery.sql',

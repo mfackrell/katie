@@ -16,6 +16,7 @@ import type {OrchestrationChoice} from '@/lib/orchestration/routing';
 import {missionInputLimit,lifecycleContextLimit,DEFAULT_MISSION_INPUT_LIMIT} from '@/lib/missions/request-budget';
 import {RESEARCH_TOOL_TOKENS_PER_CALL,DEFAULT_WORK_OUTPUT_TOKENS} from '@/lib/missions/types';
 import {canonical} from './contract';
+import {ownerChange,type StoredDefinition} from './definition-of-done';
 import {smartContractFields,smartSqlRejection,smartJsonbChars,commissioningSmartCapacity,commissioningSmartCapacityInstruction,smartPackageCapacityFields,smartAssignmentCapacityFields,packageContextChars,packageAuthorityFields,positive,MAX_CONTRACT_TOKENS,packageRepairCapacityFields,type PackageRepairAvailability,type SmartCapacityDiagnostic} from './smart-diagnostics';
 import {completeSmartCommands,fittedInventory} from './smart-completion';
 import {managementScope,selectManagementEvidenceIds,buildManagementDecisionContext,pendingWorkerMissionIds,type ManagementNode,type ManagementRow,type AssignmentBinding,type AssignmentStatus} from './management-context';
@@ -404,7 +405,7 @@ export function deliveryDirectorStage(data:DeliveryInput,limit:number){
  // its last answer about this attempt was refused.
  const refused=data.metered&&data.jobs.find(j=>j.status==='failed'&&data.bindings.some(b=>b.assignment_id===j.id&&b.node_id===principalId&&
   String(b.created_at)>String(data.bindings.find(own=>own.assignment_id===dev.id)?.created_at)));
- const context={project:{id:project.id,objective:project.objective,approvedScopeHash:project.approved_hash,deadline:project.deadline,...(data.metered?{requirements:spec.requirements}:{})},
+ const context={project:{id:project.id,objective:project.objective,...(project.ownerChange?{ownerChange:project.ownerChange}:{}),approvedScopeHash:project.approved_hash,deadline:project.deadline,...(data.metered?{requirements:spec.requirements}:{})},
   principal:{id:principal.id,objective:principal.objective},workers:[developer,reviewer].map(n=>({id:n.id,agentId:n.agent_id,tools:n.tools,area:n.area,deadline:n.deadline,tokenLimit:n.token_limit})),
   scopeGrants:data.grants,package:{id:pkg.id,contract,contractHash:pkg.contract_hash,paths:pkg.paths,status:pkg.status,
    currentDeadline:pkg.deadline,tokenLimit:pkg.token_limit,ceilingMicrousd:pkg.ceiling_microusd,
@@ -478,19 +479,29 @@ export function bindRejectedAttempt(batch:ManagementRow[],owner:string,packages:
  });
 }
 
+/** The owner's latest change of the request, with the criteria it led to: what a manager accepts work by. */
+export async function managedOwnerChange(projectId:string){
+ const latest=(await completeManagementRows<StoredDefinition>(()=>getSupabaseAdminClient().from('project_definitions').select('version,definition,source,owner_message').eq('project_id',projectId),'version')).at(-1);
+ const changed=ownerChange(latest);
+ return changed&&{...changed,criteria:latest!.definition.outcomes.map(o=>o.criteria)};
+}
+
 export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruction:string,input:string,tools:'none')=>Promise<ModelResult>,countReview=countInitialReviewInput,countSpecification=countBoundedMissionInput) {
  const db=getSupabaseAdminClient();
  // Read the complete *topology* for the independent immediate-reporting guard,
  // not every node's large contract, completed evidence and archived assignments.
- const [topology,projectRecord]=await Promise.all([
+ const [topology,projectRecord,changed]=await Promise.all([
   completeManagementRows<ManagementNode>(()=>db.from('project_organization_nodes').select('id,agent_id,kind,management_level,parent_id,area,depth,status,decision_needed').eq('project_id',claim.mission.project_id),'id'),
   db.from('work_projects').select('id,objective,team,approved_hash,approval_hash,verified_sha,phase,profile,deadline,spec,milestone_index,cycles,max_cycles,active_mission_id').eq('id',claim.mission.project_id).single(),
+  managedOwnerChange(claim.mission.project_id!),
  ]);
  if(projectRecord.error||!projectRecord.data)throw Error('Durable organization topology or owner objective unavailable');
  const principalId=String(claim.job.payload.organizationNodeId??'');
  const scope=managementScope(topology,principalId);
  const node=scope.principal;
  if(node.agent_id!==claim.job.agent_id)throw Error('Management principal mismatch');
+ // Every view of the project below carries what the owner changed after its plan.
+ if(changed)Object.assign(projectRecord.data,{ownerChange:changed});
  const project=projectRecord.data as {objective:string;team:string[];approved_hash?:string|null;phase?:string|null;milestone_index?:number;cycles?:number;max_cycles?:number};
  // Fetch direct-report contracts and active decision inputs; older assignments
  // remain in PostgreSQL. Complete, ordered pages avoid PostgREST row truncation.
@@ -1299,10 +1310,11 @@ export async function organizationProjectEvidence(projectId:string,proposed?:Pro
  const root=await db.from('project_organization_nodes').select('id').eq('project_id',projectId).eq('kind','project_director').single();
  if(root.error||!root.data)throw Error('Project Director ownership unavailable');
  const rootId=(root.data as {id:string}).id;
- const [plan,components]=await Promise.all([
+ const [plan,components,changed]=await Promise.all([
   proposed?{data:proposed,error:null}:db.from('project_organization_plans').select('purpose,direction,outcomes,milestones,organizations').eq('node_id',rootId).single(),
   db.from('project_organization_nodes').select('id,area,objective,acceptance,evidence').eq('parent_id',rootId).eq('status','accepted'),
+  managedOwnerChange(projectId),
  ]);
  if(plan.error||components.error)throw Error('Project management direction unavailable');
- return {direction:plan.data,acceptedComponents:components.data};
+ return {...(changed?{ownerChange:{rule:changed.rule,message:changed.message}}:{}),direction:plan.data,acceptedComponents:components.data};
 }

@@ -53,7 +53,7 @@ test('superficial evidence is no live check', () => {
   assert.throws(() => validateLiveScenarios([live([click, reads], {cleanup: [{action: 'evaluate'}]})]), /unknown action/);
 });
 
-const PAGE = kind => `<!doctype html><button id="go">Go</button><p id="out"></p><p id="done">Done</p><script>
+const PAGE = kind => `<!doctype html><button id="go">Go</button><p id="out"></p><p id="done">Done</p><select id="kind" onchange="document.querySelector('#chosen').textContent=this.value"><option value="a/one">First</option><option value="b/two">Second</option></select><p id="chosen"></p><script>
 document.querySelector('#go').onclick=async()=>{const out=document.querySelector('#out');
 ${kind === 'real' ? "const r=await fetch('/api/items',{method:'POST',body:'{{token}}'});out.textContent=r.ok?'Saved':'Failed '+r.status;" : kind === 'label' ? "out.textContent='Saved';" : ''}};</script>`;
 async function site(kind, work) {
@@ -106,6 +106,14 @@ test('a live check passes only when the product really stores the result', {time
     const origin = await run({...saving, steps: [...saving.steps.slice(0, 3), answered]});
     assert.equal(origin.passed, false);
     assert.match(origin.detail, /0 answer\(s\)/, 'the page never asked the server');
+  });
+});
+
+test('a check chooses an option of a dropdown as a person would, by value or text', {timeout: 120000}, async () => {
+  await site('real', async ({run}) => {
+    const choose = value => run({name: 'choose', signedIn: false, steps: [{action: 'goto', path: '/'}, {action: 'fill', selector: '#kind', value, within: 2}, {action: 'expectText', selector: '#chosen', value: 'b/two', within: 2}]});
+    for (const value of ['b/two', 'Second']) { const result = await choose(value); assert.equal(result.passed, true, result.detail); }
+    assert.equal((await choose('missing')).passed, false, 'an option that is not offered cannot be chosen');
   });
 });
 

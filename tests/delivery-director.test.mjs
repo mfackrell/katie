@@ -148,7 +148,8 @@ test('executeManagementClaim re-reads durable rows, never retries a failed call 
  data.jobs[0].id=data.bindings[0].assignment_id=implementation;
  const rows={work_projects:[data.project],project_organization_nodes:data.nodes,project_organization_assignments:data.bindings,
   mission_assignments:data.jobs,agent_missions:data.missions,project_work_packages:data.packages,project_work_package_attempts:data.attempts,
-  project_organization_exceptions:data.exceptions,managed_agents:[]};
+  project_organization_exceptions:data.exceptions,managed_agents:[],project_definitions:[{project_id:data.project.id,version:2,
+   source:'owner_amendment',owner_message:'One stronger opponent.',definition:{outcomes:[{criteria:['One model plays.']}]}}]};
  for(const n of data.nodes)n.project_id=data.project.id;
  for(const e of data.exceptions){e.id=randomUUID();e.project_id=data.project.id;e.origin_id='coder';}
  const db={from(table){
@@ -187,7 +188,8 @@ test('executeManagementClaim re-reads durable rows, never retries a failed call 
  },async(_claim,instruction,input,tools)=>{
   assert.equal(tools,'none');
   assert.ok(instruction.includes('Return ONLY a JSON array of management commands.'));
-  const {exceptionsForDecision:page,execution}=JSON.parse(input);
+  const {exceptionsForDecision:page,execution,project}=JSON.parse(input);
+  assert.equal(project.ownerChange.message,'One stronger opponent.');assert.deepEqual(project.ownerChange.criteria,[['One model plays.']]);
   assert.ok(execution.some(j=>j.id===implementation&&j.result.verification.reviewedHeadSha===head));
   attempts.push(page.map(e=>e.id));
   const verdict={action:'evaluate_package',packageId:'pkg',assignmentId:implementation,accepted:true,checks:data.packages[0].contract.acceptance.map(

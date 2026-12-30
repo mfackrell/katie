@@ -14,6 +14,11 @@ export const definitionSchema=z.object({
 }).strict();
 export type DefinitionOfDone=Omit<z.infer<typeof definitionSchema>,'live'>&{live:LiveScenario[]};
 
+export type StoredDefinition={definition:Pick<DefinitionOfDone,'outcomes'|'live'>;source:string;owner_message:string|null};
+/** What the owner changed after the plan was approved, for whoever builds or judges the work by that plan. */
+export const ownerChange=(d:StoredDefinition|null|undefined)=>d?.source==='owner_amendment'&&d.owner_message
+ ?{rule:'The owner changed the request after its objective, plan and package were written. Where they differ, these words of the owner and the criteria decide.',message:d.owner_message}:null;
+
 /** The owner's request in numbered statements: its sentences and lines, verbatim and complete, in their order. */
 export function ownerStatements(objective:string,clarifications=''):string[]{
  const parts=[objective,clarifications].join('\n').split(/\n+|(?<=[.!?;])\s+(?=\S)/).map(s=>s.trim()).filter(Boolean);
@@ -45,6 +50,6 @@ export function validateDefinition(raw:unknown,statements:string[],contractScena
 export const DEFINITION_RULE='\nDEFINITION OF DONE: the plan also has definitionOfDone:{outcomes:[{statements,criteria,verify}],context,live}. projectEvidence.ownerStatements is the owner\'s request verbatim, in numbered statements (the first is 1). '
  +'Every statement appears in the outcome that delivers it, or in context when it asks for no outcome of its own (background, how to work). An outcome states in criteria what is measurably true when it is delivered, weaker than the owner\'s words in nothing. verify names what proves it: {live:name}, {contract:name of a finalContract scenario}, or {record:"full_ci"|"independent_review"|"release"} for what only such a record shows. '
  +'live is [{name,signedIn,steps}], run on production after the deployment with real integrations and, where signedIn is true, as the signed-in owner; this is the place for what the browser contract cannot show. Each live check uses the product as a person would and then reads the result: it plays to the end, sends the request, reads what was stored. An element or label that exists proves nothing. '
- +'Actions: goto(path), click(selector), clickAny(selectors: the first usable one), fill(selector,value), expectText(selector,value), expectMatch(selector,pattern: regular expression), expectApi(path,pattern,count?: same-origin GET), expectResponse(path,pattern,count?: what the server answered to the requests of the page itself, for the origin of a result the page does not show), expectVisible(selector), expectAbsent(selector), repeat(until:{selector,pattern},max,steps); within gives a step up to 90 seconds; {{run}} is a text unique to the run. At most 12 live checks of 170 seconds each. '
+ +'Actions: goto(path), click(selector), clickAny(selectors: the first usable one), fill(selector,value: in a dropdown the value or text of an option), expectText(selector,value), expectMatch(selector,pattern: regular expression), expectApi(path,pattern,count?: same-origin GET), expectResponse(path,pattern,count?: what the server answered to the requests of the page itself, for the origin of a result the page does not show), expectVisible(selector), expectAbsent(selector), repeat(until:{selector,pattern},max,steps); within gives a step up to 90 seconds; {{run}} is a text unique to the run. At most 12 live checks of 170 seconds each. '
  +'A check that creates something also has cleanup: the steps that remove or stop it again, run whether the check passed or not. Nothing beyond the owner\'s request is an outcome.';
 export const DEFINITION_REVIEW='The definitionOfDone captures the owner\'s request completely: every ownerStatement is delivered by an outcome whose criteria are measurable and no weaker than its words, only background is context, and the named checks would fail if the outcome were missing, simulated or only labelled.';
