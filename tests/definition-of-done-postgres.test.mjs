@@ -8,6 +8,12 @@ import {decide, events, one, pkg, project, scalar, seed, startRelease, stored, t
 
 const sql = name => readFileSync('supabase/migrations/' + name, 'utf8');
 const MIGRATION = sql('20261229190000_definition_of_done.sql');
+const PROOF = sql('20261231000000_completion_requires_production_proof.sql');
+const part = (file, from, to) => { const text = sql(file), start = text.indexOf(from); assert.ok(start >= 0, from); return text.slice(start, text.indexOf(to, start) + to.length); };
+// The two schedules that take up stopped work, as their own migrations define them.
+const SCHEDULES = [part('20261220040000_standing_recovery_precision.sql', 'create or replace function public.project_standing_resume_due()', 'end $function$;'),
+  part('20261019130000_autonomous_recovery_control_plane.sql', 'create table if not exists public.recovery_cases', ';').replace(/ references public\.\w+(\(\w+\))?( on delete (cascade|restrict|set null))?/g, ''),
+  part('20261019130000_autonomous_recovery_control_plane.sql', 'create function public.discover_recovery_cases()', 'end $$;')].join('\n');
 const MESSAGE = 'The owner asks for this in their own words.';
 const LIVE = 'a'.repeat(40), MERGE = 'c'.repeat(40);
 const definition = (overrides = {}) => ({outcomes: [
@@ -24,10 +30,12 @@ async function world({released = false, define = true} = {}) {
   await db.query(sql('20261218200000_project_release_phase.sql'));
   await db.query(sql('20261220080000_release_requests_production_build.sql'));
   await db.query(MIGRATION); await db.query(MIGRATION);
+  await db.query(SCHEDULES);
+  await db.query(PROOF); await db.query(PROOF);
   const ids = await seed(db, {shape: 'direct', state: null});
   await stored(db, 'select public.fixture_failed_deployed_check($1)', [ids]);
   await stored(db, 'delete from public.deployed_acceptance_units');
-  await stored(db, `update public.work_projects set status='completed',phase='complete',active_mission_id=null,lease=null,lease_until=null,
+  await stored(db, `update public.work_projects set status='${released ? 'completed' : 'verifying'}',phase='assessment',active_mission_id=null,lease=null,lease_until=null,
     preview=jsonb_set(coalesce(preview,'{}'),'{browserAcceptance}',jsonb_build_object('passed',true,'headSha',verified_sha,'contractHash',$2::text)) where id=$1`, [ids.project, 'e'.repeat(64)]);
   const p = await project(db, ids.project), id = randomUUID(), lease = randomUUID();
   if (define) await db.query('select public.project_definition_amend($1,$2,$3,$4)', [p.id, definition(), MESSAGE, 'first definition']);
@@ -90,7 +98,11 @@ test('a release completes only once production has proven every outcome', async 
   await assert.rejects(w.finish(w.acceptance({play: false})), /OUTCOMES_UNPROVEN: R1/);
   await assert.rejects(w.finish(w.acceptance({two: false})), /OUTCOMES_UNPROVEN: R2/, 'a partial result is no completion');
   await assert.rejects(w.finish(w.acceptance({of: '0'.repeat(64)})), /OUTCOMES_UNPROVEN: R1/, 'results for another definition prove nothing');
+  assert.equal((await project(w.db, w.p.id)).status, 'verifying', 'no refused result completed it');
   await w.finish(w.acceptance());
+  const done = await project(w.db, w.p.id);
+  assert.deepEqual([done.status, done.lease], ['completed', null], 'the recorded proof completes it, by itself');
+  assert.equal((await events(w.db, w.p.id, 'project_completed'))[0].data.productionCommit, LIVE);
   const l = await w.stage();
   assert.equal(l.stage, 'complete');
   assert.deepEqual(l.outcomes.map(o => [o.id, o.proven]), [['R1', true], ['R2', true]]);
@@ -120,12 +132,78 @@ test('a failure on production goes back to the package manager with its findings
   assert.equal((await pkg(w.db, w.ids.package)).status, 'queued');
 
   // The repaired head reaches production and fails the same outcome: no third round.
-  await stored(w.db, `update public.work_projects set status='completed',phase='complete',active_mission_id=null where id=$1`, [w.p.id]);
+  await stored(w.db, `update public.work_projects set status='verifying',phase='assessment',active_mission_id=null where id=$1`, [w.p.id]);
   await stored(w.db, `update public.project_releases set state='live_verifying',failure_reason=null,failure_evidence=null,failed_from=null,failed_at=null,closed_at=null,
     lease=$2,lease_until=now()+interval '5 minutes' where id=$1`, [w.id, w.lease]);
   assert.deepEqual(await w.back(w.acceptance({play: false})), {returned: false, limit: 'repeated', unmet: ['R1']});
-  assert.equal((await project(w.db, w.p.id)).status, 'completed');
+  assert.equal((await project(w.db, w.p.id)).status, 'verifying');
   assert.equal((await w.row()).state, 'live_verifying', 'the caller states the stop');
+});
+
+const FORBIDDEN = /COMPLETION_UNPROVEN/;
+const claimComplete = (w, client = w.db) => client.query("update public.work_projects set status='completed' where id=$1", [w.p.id]);
+
+test('nothing but the proof writes the status completed: no worker, manager, recovery or direct update', async () => {
+  const w = await world();
+  await assert.rejects(claimComplete(w), FORBIDDEN, 'deployed, not proven');
+  for (const status of ['running', 'blocked', 'paused', 'awaiting_input', 'stopped', 'failed']) {
+    await stored(w.db, 'update public.work_projects set status=$2 where id=$1', [w.p.id, status]);
+    await assert.rejects(claimComplete(w), FORBIDDEN, status);
+  }
+  await stored(w.db, "update public.work_projects set status='verifying' where id=$1", [w.p.id]);
+  // A release row that says released, with evidence that is partial, of another revision, or of another definition.
+  const set = acceptance => stored(w.db, "update public.project_releases set state='released',released_at=now(),live_acceptance=$2 where id=$1", [w.id, acceptance]);
+  for (const [bad, why] of [[w.acceptance({play: false}), 'a failed check'], [w.acceptance({two: false}), 'a partial result'],
+    [{...w.acceptance(), definition: undefined}, 'missing live checks'], [w.acceptance({of: '0'.repeat(64)}), 'another definition'],
+    [{...w.acceptance(), headSha: '9'.repeat(40)}, 'another revision'], [{...w.acceptance(), passed: false}, 'not passed'],
+    [{...w.acceptance(), projectId: randomUUID()}, 'another project']]) {
+    await set(bad); await assert.rejects(claimComplete(w), FORBIDDEN, why);
+  }
+  await set(w.acceptance());
+  await stored(w.db, 'update public.work_projects set verified_sha=$2 where id=$1', [w.p.id, '8'.repeat(40)]);
+  await assert.rejects(claimComplete(w), FORBIDDEN, 'the proof is of other work');
+  await stored(w.db, 'update public.work_projects set verified_sha=$2 where id=$1', [w.p.id, w.p.verified_sha]);
+  await claimComplete(w);
+  await assert.rejects(w.db.query("insert into public.work_projects select (jsonb_populate_record(p,jsonb_build_object('id',gen_random_uuid(),'request_id','new'))).* from public.work_projects p where id=$1", [w.p.id]), FORBIDDEN);
+});
+
+test('a second failure of the same requirement leaves the project blocked and incomplete until its release is retried', async () => {
+  const w = await world();
+  await stored(w.db, `insert into public.project_reopenings(project_id,kind,release_id,head_sha,definition_hash,unmet,reason)
+    select $1,'production_failure',gen_random_uuid(),repeat('7',40),definition_hash,'{R1}','the first failure' from public.project_definitions where project_id=$1`, [w.p.id]);
+  assert.equal((await w.back(w.acceptance({play: false}))).limit, 'repeated');
+  await w.db.query("select public.project_release_fail($1,$2,'live_acceptance_failed','{}','The release stopped.')", [w.id, w.lease]);
+  const stopped = await project(w.db, w.p.id);
+  assert.equal(stopped.status, 'blocked');
+  assert.match(stopped.detail, /^Not complete/);
+  assert.equal((await w.stage()).stage, 'release_blocked');
+  assert.equal(await scalar(w.db, 'select status from public.fixture_published where project_id=$1 order by at desc limit 1', [w.p.id]), 'blocked', 'the notification says so');
+  // Neither a schedule, a recovery nor a plain resume moves it.
+  await scalar(w.db, 'select public.project_standing_resume_due() r');
+  await scalar(w.db, 'select public.discover_recovery_cases() r');
+  assert.equal(await scalar(w.db, 'select count(*)::int from public.recovery_cases where source_id=$1', [w.p.id]), 0);
+  assert.equal(await scalar(w.db, 'select public.claim_work_project() c'), null);
+  assert.equal((await scalar(w.db, "select public.control_work_project($1,$2,$3,'resume') r", [w.p.id, w.p.actor_id, w.p.chat_id])).status, 'blocked');
+  await assert.rejects(w.db.query("update public.work_projects set status='running' where id=$1", [w.p.id]), /RELEASE_ESCALATED/);
+  await assert.rejects(claimComplete(w), FORBIDDEN);
+  await stored(w.db, 'create or replace function public.project_release_authorization(p_project uuid) returns uuid language sql as $$select gen_random_uuid()$$');
+  await w.db.query("select public.project_release_retry($1,'its cause is resolved')", [w.id]);
+  assert.equal((await project(w.db, w.p.id)).status, 'verifying');
+});
+
+test('a project recorded as completed without the proof is corrected and keeps its records', async () => {
+  const w = await world();
+  await stored(w.db, "update public.work_projects set status='completed' where id=$1", [w.p.id]);
+  const release = await w.row();
+  await w.db.query(PROOF);
+  assert.equal((await project(w.db, w.p.id)).status, 'blocked');
+  assert.equal((await events(w.db, w.p.id, 'project_completion_corrected')).length, 1);
+  assert.deepEqual(await w.row(), release);
+  const proven = await world();
+  await proven.finish(proven.acceptance());
+  const before = await project(proven.db, proven.p.id);
+  await proven.db.query(PROOF);
+  assert.deepEqual(await project(proven.db, proven.p.id), before, 'a proven one is left as it is');
 });
 
 test('a result that proves everything, or carries no finding, returns nothing', async () => {
@@ -137,10 +215,13 @@ test('a result that proves everything, or carries no finding, returns nothing', 
 test('a completed project cannot be started again by any process, only by the recorded reasons', async () => {
   const w = await world();
   await w.finish(w.acceptance());
-  for (const status of ['running', 'waiting', 'blocked', 'queued'])
+  for (const status of ['running', 'verifying', 'blocked', 'stopped', 'paused'])
     await assert.rejects(w.db.query('update public.work_projects set status=$2 where id=$1', [w.p.id, status]), /COMPLETION_TERMINAL/, status);
   assert.equal(await scalar(w.db, 'select public.claim_work_project() c'), null, 'the worker claims nothing');
-  await scalar(w.db, 'select public.project_standing_resume($1,null) r', [w.p.id]).catch(() => {});
+  await scalar(w.db, 'select public.project_standing_resume($1,null) r', [w.p.id]);
+  await scalar(w.db, 'select public.project_standing_resume_due() r');
+  await scalar(w.db, 'select public.discover_recovery_cases() r');
+  await assert.rejects(w.db.query("select public.control_work_project($1,$2,$3,'resume')", [w.p.id, w.p.actor_id, w.p.chat_id]), /unavailable/);
   assert.equal((await project(w.db, w.p.id)).status, 'completed', 'the scheduled resume leaves it completed');
   await assert.rejects(w.db.query("update public.project_releases set state='awaiting_production',retries=retries+1 where id=$1", [w.id]), /TERMINAL|IMMUTABLE/);
 });
@@ -153,7 +234,7 @@ test("the owner's amendment verifies a finished release again and keeps its earl
   const r = await w.row();
   assert.deepEqual([r.state, r.closed_at, r.live_acceptance, r.merge_sha, r.retries], ['awaiting_production', null, null, MERGE, 1]);
   assert.deepEqual((await events(w.db, w.p.id, 'project_release_reverification'))[0].data.previousAcceptance, before);
-  assert.equal((await project(w.db, w.p.id)).status, 'completed', 'no work starts');
+  assert.equal((await project(w.db, w.p.id)).status, 'verifying', 'not complete until the new definition is proven, and no work starts');
   assert.equal((await w.stage()).stage, 'ready_for_deployment');
 });
 

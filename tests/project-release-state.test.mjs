@@ -278,7 +278,7 @@ function world(options = {}) {
   w.deps = (overrides = {}) => ({
     rpc: w.rpc, github: () => w.gh, env: w.env, now: w.clock, nonce: () => randomBytes(16).toString('hex'), startedAt: clock,
     policy: {...RELEASE_POLICY, ...overrides.policy},
-    project: async () => ({id: PROJECT, status: 'completed', verified_sha: VERIFIED, result: 'Completed result.', spec: {name: 'Widgets feature', finalContract: CONTRACT}}),
+    project: async () => ({id: PROJECT, status: w.row.state === 'released' ? 'completed' : 'verifying', verified_sha: VERIFIED, result: 'Completed result.', spec: {name: 'Widgets feature', finalContract: CONTRACT}}),
     definition: async () => w.definition,
     liveChecks: async (target, definition, hash) => {
       w.acceptanceCalls.push({on: 'live', ...target});
@@ -322,7 +322,7 @@ function world(options = {}) {
   return w;
 }
 
-test('release: completed + authorized project goes to production only through every guard, then closes its issue', async () => {
+test('release: a verified + authorized project goes to production only through every guard, then closes its issue', async () => {
   const w = world();
   await w.tick();
   assert.equal(w.row.state, 'integrating');

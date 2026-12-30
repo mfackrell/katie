@@ -189,6 +189,9 @@ export async function handleProjectChat(input: {
     }
     if (p && !['completed', 'stopped','failed'].includes(p.status)) {
         if(newSoftwareProject)return reply(p,'A project is already active in this chat. Start a separate chat for the new software project, or stop the current project first. No current scope was changed.');
+        // The finished work is on its way to production. Nothing changes it there; stopping it stays possible.
+        if(p.status==='verifying'&&(command==='pause'||command==='resume'||(projectModificationIntent(text)||changesSaved)&&!command&&input.softwareBuildIntent===true))
+            return reply(p,'This project is being released and checked on the live site, so nothing was changed. It is not complete until every requirement is proven there. Send the change again after that, or stop the project first.');
         // Explicit non-scope progress notes must never cancel reviewed research,
         // invalidate a saved approval, or restart a development milestone.
         const note=/^(?:project note|progress note)\s*:\s*(.+)$/is.exec(text);
@@ -206,7 +209,7 @@ export async function handleProjectChat(input: {
         }
         if(command){if(command==='resume'&&!tracked)throw Error('Durable tracking is required for project resumption');if(command==='resume'&&p.status==='blocked'){const recovered=await projectRpc<Project|null>('retry_project_review',{p_id:p.id,p_actor:input.actorId,p_chat:input.chatId});if(recovered)return reply(recovered,recovered.detail!);if(p.profile==='game'&&p.phase==='specification'&&await projectRpc<boolean>('retry_game_specification',{p_id:p.id,p_actor:input.actorId,p_chat:input.chatId})){const repaired=await projectForChat(input.actorId,input.chatId);if(!repaired)throw Error('Recovered project unavailable');return reply(repaired,repaired.detail??'Completing the saved specification.');}}const n=await mutate(command);return reply(n,n.detail!);}
         if (/^(?:(?:what(?:'s| is)|show(?: me)?|check|give me|tell me)(?: the)?\s+)?(?:(?:my|the|this)\s+)?(?:project\s+)?(?:status|progress)(?: of (?:the |this |my )?project)?[?!.\s]*$/i.test(text) || /^how.{0,20}(?:going|progressing)[?!.\s]*$/i.test(text) || /^is (?:the project|it) (?:done|finished)[?!.\s]*$/i.test(text) || !pasted && meant === 'status')
-            return reply(p, p.status === 'awaiting_approval' ? await projectRpc<string>('project_scope_proposal', {p_id:p.id}) : p.result ?? `${p.detail ?? p.status}\nCurrent phase: ${p.phase}. Coding jobs used: ${p.cycles}/${p.max_cycles}. I have not marked this project complete.`);
+            return reply(p, p.status === 'awaiting_approval' ? await projectRpc<string>('project_scope_proposal', {p_id:p.id}) : `${p.detail ?? p.status}\nCurrent phase: ${p.phase}. Coding jobs used: ${p.cycles}/${p.max_cycles}. I have not marked this project complete.`);
         const latestAssistant = [...history].reverse().find(m => m.role === 'assistant');
         const explicit = /^approve(?: this| the)? project\s+([a-f0-9]{12,64})[.!\s]*$/i.exec(text);
         const bareApproval=/^(?:yes[,\s]*)?(?:approve(?: (?:this |the )?project)?|go ahead|do (?:it|that|this)|proceed)[.!\s]*$/i.test(text);

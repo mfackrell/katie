@@ -365,7 +365,7 @@ async function advance(p: Project) {
             if(live.deploymentId!==p.preview.deploymentId||live.statusId!==p.preview.statusId||url!==p.preview.url){await finish('preview',{...live,url});return;}
             if(!(await visualGate(finalRun.outcome.verification)).passed)return;
             await finish('complete', {
-                result: projectClosure(p,url,p.organization_version===1&&await projectRpc<boolean>('project_release_authorized',{p_project:p.id})===true), preview: { ...live, url },
+                result: projectClosure(p,url), preview: { ...live, url },
                 verified_head: p.verified_sha, reviewedMissionId:m.id,
                 receipt: {
                     version:1, projectId:p.id, taskId:finalRun.outcome.taskId,
@@ -637,7 +637,7 @@ async function reconcileBlockedInfrastructureProjects(){
     return false;
 }
 export async function runProjectBatch() {
- // Release phase of completed projects: one bounded step per tick, alongside mission work.
+ // Release phase of projects whose development was accepted: one bounded step per tick, alongside mission work.
  const release=runProjectRelease(Date.now()).catch(error=>{console.error('[Projects] Release phase failed',error instanceof Error?error.message:'Unknown failure');});
  // Limit maintenance fan-out to two DB-using operations at a time; retain
  // independent mission execution and run all maintenance even after failures.

@@ -21,6 +21,12 @@ test('canonical completion retains exact claim and usable URL without exposing d
   assert.equal(p.projectId,id);assert.equal(p.raw,raw);assert.ok(!p.summary.includes(sha));
   for(const url of ['javascript:alert(1)','https://user:pass@example.com','not-a-url']) assert.equal(projectUpdate(raw.replace('https://fixture-preview.example/app?ref=original',url)).previewUrl,undefined);
 });
+test('only a completed project is presented as completed',()=>{
+  for(const [status,title] of [['verifying','Not complete yet: release and live verification'],['blocked','Project is blocked'],['completed','Project completed']])
+    assert.equal(projectUpdate(wrap(status,'Release of Example application: merged.')).title,title);
+  const ready=projectUpdate(wrap('verifying',`Ready for deployment: Example application.\n\nVerified commit: ${sha}. Independent implementation review and all 6 approved deployed acceptance checks passed.\n\nVerified preview: https://fixture-preview.example/app`));
+  assert.equal(ready.title,'Ready for deployment: Example application');
+});
 test('technical blockers keep exact evidence under details and the required owner action prominent',()=>{
   const raw=wrap('blocked',`Blocked at development: provider_retry_pending task ${id} commit ${sha} at 2026-11-28T12:00:00Z\n\nAttempted: Verified saved receipts.\nRequired: Choose the target repository before continuing. No additional spending is authorized.`);
   const p=projectUpdate(raw);
