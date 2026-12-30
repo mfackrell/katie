@@ -1,413 +1,414 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { type Cell, legalMoves as computeLegalMoves } from '../../../lib/milestone-3-tic-tac-toe/engine';
-import { getAvailableProviders } from '../../../lib/providers';
-import { ProviderResponseError, assertProviderOutput } from '../../../lib/providers/response-errors';
-import type { ProviderResponse } from '../../../lib/providers/types';
-import { chooseProvider } from '../../../lib/router/master-router';
-import {
-  SessionVerificationUnavailable,
-  StandaloneAuthorizationError,
-  authenticateStandalonePrincipal,
-} from '../../../lib/standalone-accounting/auth';
-import { runWithOrchestratorAccounting } from '../../../lib/standalone-accounting/context';
+import { z } from 'zod';
+import { getAvailableProviders } from '@/lib/providers';
+import { chooseProvider } from '@/lib/router/master-router';
+import { authenticateStandalonePrincipal, StandaloneAuthorizationError } from '@/lib/standalone-accounting/auth';
+import { runWithOrchestratorAccounting } from '@/lib/standalone-accounting/context';
+import { assertProviderOutput, ProviderResponseError } from '@/lib/providers/response-errors';
+import type { ProviderResponse } from '@/lib/providers/types';
+import type { Cell } from '@/lib/milestone-3-tic-tac-toe/engine';
+import { createAiTurnId, listLegalMoves, type AiAttemptRecord } from '@/lib/milestone-3-tic-tac-toe/ai';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-export const maxDuration = 30;
+export const maxDuration = 40;
 
-const noStore = { 'Cache-Control': 'no-store, private' };
+const noStoreHeaders = { 'Cache-Control': 'no-store, private' };
 const MAX_ATTEMPTS = 3;
-const ATTEMPT_TIMEOUT_MS = 8_000;
-const TURN_TIMEOUT_MS = 20_000;
-const BOARD_SIZE = 9;
+const ATTEMPT_TIMEOUT_MS = 7_000;
+const ROUTING_TIMEOUT_MS = 5_000;
 
-type TurnRequest = {
-  board: Cell[];
-  legalMoves: number[];
+const requestSchema = z.object({
+  board: z.array(z.union([z.literal(''), z.literal('X'), z.literal('O')])).length(9),
+  legalMoves: z.array(z.number().int().min(0).max(8)).min(1),
+  turnId: z.string().trim().min(1).max(120).optional(),
+}).strict();
+
+type ParsedRequest = z.infer<typeof requestSchema>;
+
+type AttemptGenerationResult = {
+  provider: string;
+  model: string;
+  upstreamRequestId: string | null;
+  responseText: string;
 };
 
-type AttemptLegality = 'valid' | 'malformed' | 'illegal' | 'provider_failure' | 'routing_failure';
-
-type AttemptEvidence = {
-  turnId: string;
+type AttemptExecutor = (params: {
   attempt: number;
   routingRequestId: string;
-  provider: string | null;
-  model: string | null;
-  upstreamRequestId: string | null;
-  legality: AttemptLegality;
-  move: number | null;
-  retryable: boolean;
-  reason: string;
-};
+  board: Cell[];
+  legalMoves: number[];
+}) => Promise<AttemptGenerationResult>;
 
-const WIN_LINES: ReadonlyArray<ReadonlyArray<number>> = [
-  [0, 1, 2],
-  [3, 4, 5],
-  [6, 7, 8],
-  [0, 3, 6],
-  [1, 4, 7],
-  [2, 5, 8],
-  [0, 4, 8],
-  [2, 4, 6],
-];
+type RoutedMoveResult =
+  | { outcome: 'success'; move: number; provider: string; model: string; attempts: AiAttemptRecord[] }
+  | { outcome: 'failure'; reason: string; attempts: AiAttemptRecord[] };
 
-function isCell(value: unknown): value is Cell {
-  return value === '' || value === 'X' || value === 'O';
-}
+function boardWinner(board: Cell[]): 'X' | 'O' | null {
+  const winLines: ReadonlyArray<ReadonlyArray<number>> = [
+    [0, 1, 2],
+    [3, 4, 5],
+    [6, 7, 8],
+    [0, 3, 6],
+    [1, 4, 7],
+    [2, 5, 8],
+    [0, 4, 8],
+    [2, 4, 6],
+  ];
 
-function hasWinner(board: ReadonlyArray<Cell>): boolean {
-  return WIN_LINES.some(([a, b, c]) => {
+  for (const [a, b, c] of winLines) {
     const mark = board[a];
-    return mark !== '' && mark === board[b] && mark === board[c];
-  });
-}
-
-function sortedMoves(values: ReadonlyArray<number>): number[] {
-  return [...values].sort((left, right) => left - right);
-}
-
-function equalMoveSets(left: ReadonlyArray<number>, right: ReadonlyArray<number>): boolean {
-  if (left.length !== right.length) {
-    return false;
-  }
-
-  const leftSorted = sortedMoves(left);
-  const rightSorted = sortedMoves(right);
-  return leftSorted.every((value, index) => value === rightSorted[index]);
-}
-
-function parseRequestBody(value: unknown): { ok: true; payload: TurnRequest } | { ok: false; reason: string } {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return { ok: false, reason: 'invalid_payload' };
-  }
-
-  const payload = value as Record<string, unknown>;
-  const boardRaw = payload.board;
-  const legalMovesRaw = payload.legalMoves;
-
-  if (!Array.isArray(boardRaw) || boardRaw.length !== BOARD_SIZE || !boardRaw.every(isCell)) {
-    return { ok: false, reason: 'invalid_board' };
-  }
-
-  if (!Array.isArray(legalMovesRaw)) {
-    return { ok: false, reason: 'invalid_legal_moves' };
-  }
-
-  const legalMoveSet = new Set<number>();
-  for (const move of legalMovesRaw) {
-    if (!Number.isInteger(move) || move < 0 || move > BOARD_SIZE - 1) {
-      return { ok: false, reason: 'invalid_legal_moves' };
+    if (mark !== '' && mark === board[b] && mark === board[c]) {
+      return mark;
     }
-
-    if (legalMoveSet.has(move)) {
-      return { ok: false, reason: 'duplicate_legal_moves' };
-    }
-
-    legalMoveSet.add(move);
   }
 
-  const board = [...boardRaw];
-  const legalMoves = [...legalMoveSet];
-  const boardLegalMoves = computeLegalMoves(board);
+  return null;
+}
 
-  if (!equalMoveSets(legalMoves, boardLegalMoves)) {
-    return { ok: false, reason: 'legal_moves_mismatch' };
+function validateBoardAndMoves(payload: ParsedRequest): string | null {
+  const { board, legalMoves } = payload;
+
+  if (new Set(legalMoves).size !== legalMoves.length) {
+    return 'legalMoves must be unique.';
+  }
+
+  const derivedLegalMoves = listLegalMoves(board as Cell[]);
+  const sortedProvided = [...legalMoves].sort((a, b) => a - b);
+  const sortedDerived = [...derivedLegalMoves].sort((a, b) => a - b);
+
+  if (sortedProvided.length !== sortedDerived.length || sortedProvided.some((value, index) => value !== sortedDerived[index])) {
+    return 'legalMoves must exactly match empty board cells.';
   }
 
   const xCount = board.filter((cell) => cell === 'X').length;
   const oCount = board.filter((cell) => cell === 'O').length;
   if (xCount !== oCount + 1) {
-    return { ok: false, reason: 'board_not_o_turn' };
+    return 'Board state must represent an O turn.';
   }
 
-  if (hasWinner(board)) {
-    return { ok: false, reason: 'board_already_won' };
+  const winner = boardWinner(board as Cell[]);
+  if (winner) {
+    return 'Board state is already terminal.';
   }
 
-  if (boardLegalMoves.length === 0) {
-    return { ok: false, reason: 'no_legal_moves' };
+  if (derivedLegalMoves.length === 0) {
+    return 'No legal moves remain.';
   }
 
-  return { ok: true, payload: { board, legalMoves: sortedMoves(legalMoves) } };
+  return null;
 }
 
-function removeCodeFence(text: string): string {
-  const match = text.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  return match ? match[1].trim() : text.trim();
+function safeFailureReason(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? 'Unknown failure');
+  return raw
+    .replace(/https?:\/\/\S+/gi, '[url]')
+    .replace(/(?:Bearer\s+|sk-)[A-Za-z0-9._-]+/gi, '[credential]')
+    .slice(0, 220);
 }
 
-function parseStructuredMove(text: string): { ok: true; move: number } | { ok: false; reason: string } {
+function isRetryableFailure(error: unknown): boolean {
+  if (error instanceof ProviderResponseError) {
+    return error.retryable;
+  }
+
+  const text = safeFailureReason(error);
+  return /(timeout|timed out|temporar|temporary|network|econn|429|rate.?limit|overload|unavailable|503)/i.test(text);
+}
+
+function extractJsonCandidates(text: string): string[] {
+  const candidates: string[] = [];
   const trimmed = text.trim();
-  if (!trimmed) {
-    return { ok: false, reason: 'empty_text' };
+  if (trimmed) {
+    candidates.push(trimmed);
   }
 
-  const candidates = [trimmed, removeCodeFence(trimmed)];
-  const braceStart = trimmed.indexOf('{');
-  const braceEnd = trimmed.lastIndexOf('}');
-  if (braceStart >= 0 && braceEnd > braceStart) {
-    candidates.push(trimmed.slice(braceStart, braceEnd + 1));
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) {
+    candidates.push(fenced[1].trim());
   }
 
-  for (const candidate of candidates) {
+  const objectMatch = text.match(/\{[\s\S]*\}/);
+  if (objectMatch?.[0]) {
+    candidates.push(objectMatch[0].trim());
+  }
+
+  return [...new Set(candidates.filter(Boolean))];
+}
+
+function extractMoveFromProviderText(text: string): number | null {
+  for (const candidate of extractJsonCandidates(text)) {
     try {
-      const parsed = JSON.parse(candidate) as unknown;
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        continue;
+      const parsed = JSON.parse(candidate) as { move?: unknown };
+      if (typeof parsed.move === 'number' && Number.isInteger(parsed.move) && parsed.move >= 0 && parsed.move <= 8) {
+        return parsed.move;
       }
-
-      const record = parsed as Record<string, unknown>;
-      if (!Number.isInteger(record.move)) {
-        return { ok: false, reason: 'schema_invalid_move' };
-      }
-
-      return { ok: true, move: record.move as number };
     } catch {
       continue;
     }
   }
 
-  return { ok: false, reason: 'malformed_json' };
+  return null;
 }
 
-function isRetryableError(error: unknown): boolean {
-  if (error instanceof ProviderResponseError) {
-    return error.retryable;
-  }
-
-  if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
-    return true;
-  }
-
-  const maybeRetryable = error as { retryable?: unknown };
-  return maybeRetryable?.retryable === true;
-}
-
-function providerFailureReason(error: unknown): string {
-  if (error instanceof ProviderResponseError) {
-    return `provider_${error.code.toLowerCase()}`;
-  }
-
-  if (error instanceof Error && error.name === 'AbortError') {
-    return 'attempt_timeout';
-  }
-
-  return 'provider_request_failed';
-}
-
-function aiPrompt(board: ReadonlyArray<Cell>, legalMoves: ReadonlyArray<number>): string {
+function createMovePrompt(board: Cell[], legalMoves: number[]): string {
   return [
-    'You are playing Tic-Tac-Toe as O.',
-    'Board cells are indices 0..8 laid out row-major.',
-    `Current board: ${JSON.stringify(board)}`,
-    `Legal moves for O: ${JSON.stringify(legalMoves)}`,
-    'Return strict JSON only with one key: {"move": <legal integer index>}.',
-    'No markdown, no explanation, no additional keys.',
+    'Select one legal tic-tac-toe move for O.',
+    'Board cells are indexed 0-8 in row-major order.',
+    `Board: ${JSON.stringify(board)}`,
+    `Legal moves: ${legalMoves.join(', ')}`,
+    'Return ONLY strict JSON with this schema: {"move": <integer from legal moves>}.',
   ].join('\n');
 }
 
-function outcomeFailure(turnId: string, reason: string, attempts: AttemptEvidence[], status = 200): NextResponse {
-  console.warn('[TicTacToe AI] turn_failed', { turnId, reason, attempts });
-  return NextResponse.json(
-    {
-      outcome: 'failure',
-      reason,
-      turnId,
-      attempts,
-    },
-    { status, headers: noStore },
-  );
+function createRoutingContext(board: Cell[], legalMoves: number[]): string {
+  return [
+    'Task: choose a legal O move for tic-tac-toe.',
+    `Board: ${JSON.stringify(board)}`,
+    `Legal moves: ${legalMoves.join(', ')}`,
+    'Required output: strict JSON object with integer move.',
+  ].join('\n');
 }
 
-export async function POST(request: NextRequest): Promise<NextResponse> {
+function logAttempt(record: AiAttemptRecord): void {
+  console.info('[Milestone3 TicTacToe AI Attempt]', {
+    turnId: record.turnId,
+    attempt: record.attempt,
+    routingRequestId: record.routingRequestId,
+    provider: record.provider ?? null,
+    model: record.model ?? null,
+    upstreamRequestId: record.upstreamRequestId ?? null,
+    legality: record.legality,
+    retryable: record.retryable,
+    outcome: record.outcome,
+    move: record.move ?? null,
+    failureReason: record.failureReason ?? null,
+  });
+}
+
+async function resolveMoveWithRetries(params: {
+  turnId: string;
+  board: Cell[];
+  legalMoves: number[];
+  maxAttempts?: number;
+  executeAttempt: AttemptExecutor;
+}): Promise<RoutedMoveResult> {
+  const maxAttempts = params.maxAttempts ?? MAX_ATTEMPTS;
+  const attempts: AiAttemptRecord[] = [];
+  let lastFailureReason = 'AI move selection failed.';
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const routingRequestId = `${params.turnId}:attempt-${attempt}`;
+
+    try {
+      const generated = await params.executeAttempt({
+        attempt,
+        routingRequestId,
+        board: params.board,
+        legalMoves: params.legalMoves,
+      });
+
+      const move = extractMoveFromProviderText(generated.responseText);
+      if (move === null) {
+        const record: AiAttemptRecord = {
+          turnId: params.turnId,
+          attempt,
+          routingRequestId,
+          provider: generated.provider,
+          model: generated.model,
+          upstreamRequestId: generated.upstreamRequestId,
+          legality: 'malformed',
+          retryable: true,
+          outcome: attempt < maxAttempts ? 'retry' : 'failed',
+          failureReason: 'Provider response did not contain a valid JSON move.',
+        };
+        attempts.push(record);
+        logAttempt(record);
+        lastFailureReason = record.failureReason ?? lastFailureReason;
+        continue;
+      }
+
+      if (!params.legalMoves.includes(move)) {
+        const record: AiAttemptRecord = {
+          turnId: params.turnId,
+          attempt,
+          routingRequestId,
+          provider: generated.provider,
+          model: generated.model,
+          upstreamRequestId: generated.upstreamRequestId,
+          legality: 'illegal',
+          retryable: true,
+          outcome: attempt < maxAttempts ? 'retry' : 'failed',
+          move,
+          failureReason: 'Provider selected a move outside legalMoves.',
+        };
+        attempts.push(record);
+        logAttempt(record);
+        lastFailureReason = record.failureReason ?? lastFailureReason;
+        continue;
+      }
+
+      const record: AiAttemptRecord = {
+        turnId: params.turnId,
+        attempt,
+        routingRequestId,
+        provider: generated.provider,
+        model: generated.model,
+        upstreamRequestId: generated.upstreamRequestId,
+        legality: 'valid',
+        retryable: false,
+        outcome: 'success',
+        move,
+      };
+      attempts.push(record);
+      logAttempt(record);
+
+      return {
+        outcome: 'success',
+        move,
+        provider: generated.provider,
+        model: generated.model,
+        attempts,
+      };
+    } catch (error) {
+      const retryable = isRetryableFailure(error);
+      const failureReason = safeFailureReason(error);
+      const record: AiAttemptRecord = {
+        turnId: params.turnId,
+        attempt,
+        routingRequestId,
+        legality: 'provider_error',
+        retryable,
+        outcome: retryable && attempt < maxAttempts ? 'retry' : 'failed',
+        failureReason,
+      };
+      attempts.push(record);
+      logAttempt(record);
+      lastFailureReason = failureReason;
+
+      if (!retryable) {
+        break;
+      }
+    }
+  }
+
+  return {
+    outcome: 'failure',
+    reason: lastFailureReason,
+    attempts,
+  };
+}
+
+function createAuthResponse(turnId: string, status: number, message: string) {
+  return NextResponse.json({
+    outcome: 'auth_required',
+    turnId,
+    message,
+    attempts: [] as AiAttemptRecord[],
+  }, {
+    status,
+    headers: noStoreHeaders,
+  });
+}
+
+function createFailureResponse(turnId: string, status: number, message: string, attempts: AiAttemptRecord[]) {
+  return NextResponse.json({
+    outcome: 'failure',
+    turnId,
+    message,
+    attempts,
+  }, {
+    status,
+    headers: noStoreHeaders,
+  });
+}
+
+export async function POST(request: NextRequest): Promise<Response> {
+  let fallbackTurnId = createAiTurnId();
+
   try {
     const principal = await authenticateStandalonePrincipal(request);
-    if (principal.isAnonymous) {
-      return NextResponse.json(
-        { outcome: 'auth_required', reason: 'owner_required' },
-        { status: 403, headers: noStore },
-      );
-    }
-
-    const owner = process.env.KATIE_OWNER_AUTH_USER_ID;
-    if (owner && principal.id !== owner) {
-      return NextResponse.json(
-        { outcome: 'auth_required', reason: 'owner_required' },
-        { status: 403, headers: noStore },
-      );
+    if (principal.isAnonymous || principal.id !== process.env.KATIE_OWNER_AUTH_USER_ID) {
+      return createAuthResponse(fallbackTurnId, 403, 'Owner authorization required for AI gameplay.');
     }
   } catch (error) {
-    if (error instanceof SessionVerificationUnavailable) {
-      return NextResponse.json(
-        { outcome: 'auth_required', reason: 'session_verification_unavailable' },
-        { status: 503, headers: noStore },
-      );
-    }
-
-    if (error instanceof StandaloneAuthorizationError) {
-      return NextResponse.json(
-        { outcome: 'auth_required', reason: 'auth_required' },
-        { status: error.status ?? 401, headers: noStore },
-      );
-    }
-
-    return NextResponse.json(
-      { outcome: 'auth_required', reason: 'auth_required' },
-      { status: 401, headers: noStore },
-    );
+    const status = error instanceof StandaloneAuthorizationError
+      ? (typeof error.status === 'number' ? error.status : 401)
+      : 401;
+    return createAuthResponse(fallbackTurnId, status, 'Katie session required for AI gameplay.');
   }
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { outcome: 'failure', reason: 'invalid_json' },
-      { status: 400, headers: noStore },
-    );
+  const body = await request.json().catch(() => null);
+  const parsed = requestSchema.safeParse(body);
+  if (!parsed.success) {
+    return createFailureResponse(fallbackTurnId, 400, 'Invalid AI move request payload.', []);
   }
 
-  const parsedBody = parseRequestBody(body);
-  if (!parsedBody.ok) {
-    return NextResponse.json(
-      { outcome: 'failure', reason: parsedBody.reason },
-      { status: 400, headers: noStore },
-    );
+  const turnId = parsed.data.turnId ?? fallbackTurnId;
+  fallbackTurnId = turnId;
+
+  const validationError = validateBoardAndMoves(parsed.data);
+  if (validationError) {
+    return createFailureResponse(turnId, 400, validationError, []);
   }
 
   const providers = getAvailableProviders();
   if (providers.length === 0) {
-    return NextResponse.json(
-      { outcome: 'failure', reason: 'no_available_providers' },
-      { status: 503, headers: noStore },
-    );
+    return createFailureResponse(turnId, 503, 'No routed AI providers are currently configured.', []);
   }
 
-  const turnId = crypto.randomUUID();
-  const attempts: AttemptEvidence[] = [];
-  const deadlineAt = Date.now() + TURN_TIMEOUT_MS;
-  const prompt = aiPrompt(parsedBody.payload.board, parsedBody.payload.legalMoves);
-  const routingContext = [
-    'Game move selection request for the browser tic-tac-toe opponent.',
-    `Turn id: ${turnId}`,
-    `Board: ${JSON.stringify(parsedBody.payload.board)}`,
-    `Legal moves: ${JSON.stringify(parsedBody.payload.legalMoves)}`,
-  ].join('\n');
+  const board = parsed.data.board as Cell[];
+  const legalMoves = parsed.data.legalMoves;
 
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-    const routingRequestId = `${turnId}:attempt-${attempt}`;
-    const attemptRecord: AttemptEvidence = {
-      turnId,
-      attempt,
-      routingRequestId,
-      provider: null,
-      model: null,
-      upstreamRequestId: null,
-      legality: 'routing_failure',
-      move: null,
-      retryable: false,
-      reason: 'unknown',
-    };
+  const result = await runWithOrchestratorAccounting(() => resolveMoveWithRetries({
+    turnId,
+    board,
+    legalMoves,
+    executeAttempt: async ({ routingRequestId, board: currentBoard, legalMoves: currentLegalMoves }) => {
+      const prompt = createMovePrompt(currentBoard, currentLegalMoves);
+      const context = createRoutingContext(currentBoard, currentLegalMoves);
 
-    try {
-      const routingDecision = await runWithOrchestratorAccounting(() =>
-        chooseProvider(prompt, routingContext, providers, {
-          routingRequestId,
-        }),
-      );
+      const decision = await chooseProvider(prompt, context, providers, {
+        routing_mode: 'best_answer',
+        routingRequestId,
+        decisionTimeoutMs: ROUTING_TIMEOUT_MS,
+      });
 
-      attemptRecord.provider = routingDecision.provider.name;
-      attemptRecord.model = routingDecision.modelId;
+      const response = await decision.provider.generate({
+        signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS),
+        name: 'Milestone3TicTacToeOpponent',
+        persona: 'You choose a legal tic-tac-toe move for O. Return strict JSON only.',
+        summary: 'Respond only with JSON: {"move": <legal integer index>}.',
+        user: prompt,
+        history: [],
+        modelId: decision.modelId,
+        routingMode: 'best_answer',
+        requestIntent: 'tic-tac-toe-o-turn',
+      });
 
-      const attemptTimeout = AbortSignal.timeout(ATTEMPT_TIMEOUT_MS);
-      const signal = request.signal
-        ? AbortSignal.any([request.signal, attemptTimeout])
-        : attemptTimeout;
+      assertProviderOutput(response as ProviderResponse);
 
-      const providerResult = await runWithOrchestratorAccounting(() =>
-        routingDecision.provider.generate({
-          name: 'tic-tac-toe-opponent',
-          persona: 'Return strict JSON only with the legal move index.',
-          summary: '',
-          user: prompt,
-          history: [],
-          modelId: routingDecision.modelId,
-          signal,
-        }),
-      );
-
-      attemptRecord.upstreamRequestId = providerResult.providerResponseId ?? null;
-      assertProviderOutput(providerResult);
-
-      const moveParsing = parseStructuredMove(providerResult.text);
-      if (!moveParsing.ok) {
-        attemptRecord.legality = 'malformed';
-        attemptRecord.retryable = true;
-        attemptRecord.reason = moveParsing.reason;
-        attempts.push(attemptRecord);
-        console.info('[TicTacToe AI] attempt', attemptRecord);
-        if (attempt < MAX_ATTEMPTS && Date.now() < deadlineAt) {
-          continue;
-        }
-        return outcomeFailure(turnId, 'retry_exhausted', attempts);
-      }
-
-      if (!parsedBody.payload.legalMoves.includes(moveParsing.move)) {
-        attemptRecord.legality = 'illegal';
-        attemptRecord.retryable = true;
-        attemptRecord.reason = 'move_not_legal';
-        attemptRecord.move = moveParsing.move;
-        attempts.push(attemptRecord);
-        console.info('[TicTacToe AI] attempt', attemptRecord);
-        if (attempt < MAX_ATTEMPTS && Date.now() < deadlineAt) {
-          continue;
-        }
-        return outcomeFailure(turnId, 'retry_exhausted', attempts);
-      }
-
-      attemptRecord.legality = 'valid';
-      attemptRecord.retryable = false;
-      attemptRecord.reason = 'ok';
-      attemptRecord.move = moveParsing.move;
-      attempts.push(attemptRecord);
-
-      const provenance = {
-        turnId,
-        provider: providerResult.provider,
-        model: providerResult.model,
-        upstreamRequestId: providerResult.providerResponseId ?? null,
+      return {
+        provider: response.provider,
+        model: response.model,
+        upstreamRequestId: response.providerResponseId ?? null,
+        responseText: response.text,
       };
+    },
+  }));
 
-      console.info('[TicTacToe AI] turn_success', { turnId, move: moveParsing.move, attempts, provenance });
-      return NextResponse.json(
-        {
-          outcome: 'success',
-          move: moveParsing.move,
-          turnId,
-          attempts,
-          provenance,
-        },
-        { status: 200, headers: noStore },
-      );
-    } catch (error) {
-      const retryable = isRetryableError(error);
-      attemptRecord.legality = attemptRecord.provider ? 'provider_failure' : 'routing_failure';
-      attemptRecord.retryable = retryable;
-      attemptRecord.reason = providerFailureReason(error);
-      attempts.push(attemptRecord);
-      console.warn('[TicTacToe AI] attempt_error', attemptRecord);
-
-      if (retryable && attempt < MAX_ATTEMPTS && Date.now() < deadlineAt) {
-        continue;
-      }
-
-      return outcomeFailure(turnId, retryable ? 'retry_exhausted' : 'provider_error', attempts);
-    }
+  if (result.outcome === 'success') {
+    return NextResponse.json({
+      outcome: 'success',
+      turnId,
+      move: result.move,
+      provider: result.provider,
+      model: result.model,
+      attempts: result.attempts,
+    }, {
+      headers: noStoreHeaders,
+    });
   }
 
-  return outcomeFailure(crypto.randomUUID(), 'retry_exhausted', []);
+  return createFailureResponse(turnId, 502, result.reason, result.attempts);
 }
-
-export type TicTacToeAiAttemptEvidence = AttemptEvidence;
-export type TicTacToeAiProviderResult = ProviderResponse;
