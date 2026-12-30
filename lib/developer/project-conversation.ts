@@ -17,22 +17,10 @@ export function selfCodeChangeIntent(text: string): boolean {
 }
 export function startProjectIntent(text: string) {
  if(selfCodeChangeIntent(text))return true;
- const normalized=text.trim();
- const lead=normalized.split(/[.!?]\s/,1)[0]??normalized;
- const direct=/^\s*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:build|create|develop|recreate|re-create|make|implement|launch|start|deliver|ship|commission|put together)\b/i.test(normalized);
- const desire=/^\s*I (?:want|need|would like)\b/i.test(normalized) && !/\b(?:to know|to learn|to understand)\b/i.test(lead);
- const assignment=/^\s*(?:the|this)\s+(?:work|task|thing)\s+I\s+(?:want|need)\b.{0,48}\b(?:is|to)\b/i.test(lead)
-  || /^\s*what\s+I\s+(?:want|need)\b.{0,48}\b(?:is|to)\b/i.test(lead);
- const artifact=/^(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:I (?:want|need|would like)(?: you to)?|create|make|develop|prepare|write|give|provide)\s+(?:me\s+)?(?:(?:a|an|the|project|technical|design|status)\s+)*(?:summary|report|explanation|overview|proposal|plan|architecture|tutorial|guide|analysis)\b/i.test(normalized);
- const nonAction=/\b(?:explain|understand|learn|discuss|describe|summari[sz]e|summary|report|overview|proposal|tutorial|guide|analysis|inspect|review|audit|compare)\b/i.test(lead)
-  || /\b(?:if|suppose|imagine)\b.{0,80}\b(?:asked|ask|requested|request|want|wanted)\b/i.test(lead)
-  || /^["'`].{0,180}["'`]\s+(?:is|was|were)\b/i.test(lead)
-  || /\b(?:prompt|wording|template|example|sample|instruction|request|brief)\b.{0,80}\b(?:for|about|to)\b.{0,80}\b(?:build|create|develop|make|implement|start|ship|deliver|commission|put together)\b/i.test(lead)
-  || /\b(?:he|she|they|someone|the user|the client)\b.{0,40}\b(?:said|asked|wrote|texted)\b/i.test(lead)
-  || /\b(?:do not|don't|never|not asking you to)\b.{0,80}\b(?:build|create|develop|make|implement|start|ship|deliver|commission|put together)\b/i.test(lead);
- const ambiguousObject=/\b(?:build|create|develop|make|implement|ship|deliver|commission|put together)\s+(?:something|anything|stuff|it)\b/i.test(lead);
- const softwareTarget=/\b(?:developer\s+orchestrator|orchestrator|repository|repo(?:sitory)?|codebase|source\s+code|software|program|application|app|website|web\s+app|browser|dashboard|portal|api|interface|frontend|front\s+end|backend|back\s+end|endpoint|component|screen|landing\s+page|game|project|feature|workflow|intake|routing)\b/i.test(normalized);
- return !artifact && !nonAction && !ambiguousObject && (direct||desire||assignment) && softwareTarget;
+ const direct=/^\s*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:build|create|develop|recreate|re-create|make|implement|launch|start|deliver|ship|commission|put together)\b/i.test(text);
+ const desire=/^\s*I (?:want|need|would like)\b/i.test(text) && !/^.{0,100}\b(?:explain|understand|learn|discuss|describe|whether|capable|how to)\b/i.test(text.split(/[.!?]\s/)[0]);
+ const artifact=/^(?:please\s+)?(?:(?:can|could|would|will) you\s+)?(?:I (?:want|need|would like)(?: you to)?|create|make|develop|prepare|write|give|provide)\s+(?:me\s+)?(?:(?:a|an|the|project|technical|design|status)\s+)*(?:summary|report|explanation|overview|proposal|plan|architecture|tutorial|guide|analysis)\b/i.test(text);
+ return !artifact && (direct||desire) && /\b(?:browser|website|web app|application|app|game|dashboard|portal|software|program|API|interface|frontend|front end|backend|back end|endpoint|component|screen|landing page)\b/i.test(text) && !/^.{0,80}\b(?:do not|don't|never|not asking you to)\s+(?:want to |you to )?(?:build|create|develop|make|implement|start)\b/i.test(text);
 }
 export function gameProjectIntent(text:string) {
  const dataArtifact=/\b(?:dashboard|tracker|analytics|portal|catalog|store|website|site|collection|library|blog|directory|forum|wiki|app|application|software)\b/i.test(text);
@@ -70,7 +58,7 @@ export function isProjectStopIntent(text: string): boolean {
 }
 export function referencedProjectBrief(history:Message[]):string|null {
  const turns=history.map((m,index)=>({m,index})).filter(({m})=>m.role==='user'&&!followupProjectIntent(m.content)&&!projectControl(m.content)&&!/^(?:yes|no|ok(?:ay)?|thanks|thank you|proceed|go ahead|approved?)[.!\s]*$/i.test(m.content.trim()));
- const anchors=turns.filter(({m})=>m.content.trim().length>0&&/\b(?:browser|website|web app|application|app|game|software|portal|dashboard|api|developer\s+orchestrator|repository|repo(?:sitory)?|codebase)\b/i.test(m.content)&&(startProjectIntent(m.content)||/\bI (?:want|need|would like)\b/i.test(m.content)&&!/^\s*I (?:want|need|would like)\s+(?:(?:a|an|the|project|technical|status)\s+)*(?:summary|report|explanation|overview|plan|tutorial|guide)\b/i.test(m.content)));
+ const anchors=turns.filter(({m})=>m.content.trim().length>0&&/\b(?:browser|website|web app|application|app|game|software|portal)\b/i.test(m.content)&&(startProjectIntent(m.content)||/\bI (?:want|need|would like)\b/i.test(m.content)&&!/^\s*I (?:want|need|would like)\s+(?:(?:a|an|the|project|technical|status)\s+)*(?:summary|report|explanation|overview|plan|tutorial|guide)\b/i.test(m.content)));
  if(!anchors.length)return null;
  const anchor=anchors[0];
  for(const next of anchors.slice(1))if(!/^(?:for (?:the |this )?(?:browser )?(?:game|app|project|website)|also|and|one more thing)\b|\b(?:also|in addition|for (?:the|this|that) (?:game|app|project|website))\b|\b(?:the|this|that) (?:game|app|project|website)\s+(?:should|must|needs?|requires?)\b/i.test(next.m.content))return null;
@@ -156,8 +144,6 @@ export async function handleProjectChat(input: {
     const live = !!p && !['completed', 'stopped', 'failed'].includes(p.status);
     if (!spoken && !pasted && live && meant === 'unclear')
         return reply(p!, 'Do you want me to stop this project, pause it, or leave it as it is? Nothing has changed yet.');
-    if (!spoken && !pasted && !live && meant === 'unclear' && input.softwareBuildIntent === true)
-        return 'Do you want me to start a new software project now, update an existing one, or only discuss options? I have not started anything.';
     if (!live && (command === 'stop' || command === 'pause'))
         return 'No project is running in this conversation, so there is nothing to stop.';
     if (command === 'resume' && !spoken && p && (p.status === 'completed' || p.status === 'stopped'))
