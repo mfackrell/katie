@@ -19,7 +19,8 @@ export function startProjectIntent(text: string) {
  if(selfCodeChangeIntent(text))return true;
  const normalized=text.trim();
  const lead=normalized.split(/[.!?]\s/,1)[0]??normalized;
- const direct=/^\s*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:build|create|develop|recreate|re-create|make|implement|launch|start|deliver|ship|commission|put together)\b/i.test(normalized);
+ const direct=/^\s*(?:please\s+)?(?:(?:can|could|would|will) you\s+(?:please\s+)?)?(?:build|create|develop|recreate|re-create|make|implement|launch|start|deliver|ship|commission|put together)\b/i.test(normalized)
+  || /^\s*(?:new|next)\s+(?:developer\s+orchestrator\s+)?project\b/i.test(normalized);
  const desire=/^\s*I (?:want|need|would like)\b/i.test(normalized) && !/\b(?:to know|to learn|to understand)\b/i.test(lead);
  const assignment=/^\s*(?:the|this)\s+(?:work|task|thing)\s+I\s+(?:want|need)\b.{0,48}\b(?:is|to)\b/i.test(lead)
   || /^\s*what\s+I\s+(?:want|need)\b.{0,48}\b(?:is|to)\b/i.test(lead);
