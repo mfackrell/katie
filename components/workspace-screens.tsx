@@ -279,7 +279,7 @@ export function HomeScreen() {
           </div>
         ))}
         {!recent.length && !chats.loading && (
-          <p className="mt-4 text-sm text-zinc-500">
+          <p className="mt-4 text-sm text-zinc-300">
             Your conversations will appear here.
           </p>
         )}
@@ -299,7 +299,7 @@ export function HomeScreen() {
           .map((i) => (
             <WorkRow key={i.key} item={i} />
           ))}
-        <p className="mt-4 text-xs text-zinc-500">
+        <p className="mt-4 text-xs text-zinc-300">
           Delivered results are shown separately from execution and review.
           Opening a result marks that saved revision as read.
         </p>
