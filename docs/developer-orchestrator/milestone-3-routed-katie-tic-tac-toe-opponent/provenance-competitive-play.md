@@ -1,34 +1,53 @@
-# Routed tic-tac-toe AI provenance and competitive-play evidence plan
+# Routed AI provenance and competitive-play evidence
 
-## Server-side provenance fields implemented per attempt
+## Server-side provenance record contract
 
-`app/api/milestone-3-tic-tac-toe/route.ts` records each routed attempt with:
+For each routed O-turn request, capture and retain these fields for independent QA correlation:
 
 - `turnId`
 - `attempt`
 - `routingRequestId`
 - `provider`
 - `model`
-- `upstreamRequestId` (provider response/request identifier when available)
-- `legality` (`valid`, `malformed`, `illegal`, `provider_error`)
+- `upstreamRequestId`
+- `legality` (`valid`, `malformed`, `illegal`, `provider_failure`, `routing_failure`)
 - `retryable`
-- `outcome` (`success`, `retry`, `failed`)
-- `move` (when present)
-- `failureReason` (when present)
+- terminal outcome (`move=<index>` or explicit failure reason)
 
-The same attempt array is returned in endpoint JSON responses for QA correlation with observed game turns.
+These values are emitted by `app/api/milestone-3-tic-tac-toe/route.ts` in response payloads (`attempts`, `provenance`) and server logs (`[TicTacToe AI] ...`).
 
-## Competitive-play verification mechanism (post-deploy)
+Model-selection controls enforced by the route:
 
-Authenticated production runs must correlate observed turn-by-turn board states with server attempt provenance (`turnId` + `routingRequestId`) and confirm:
+- only values offered by `AI_MODEL_OPTIONS` are accepted;
+- default selection is `anthropic/claude-sonnet-5-5` when request model is omitted;
+- router execution remains in the ordinary `chooseProvider` path but is constrained to the selected provider/model pair;
+- attempts are bounded (`max 3`) with `20s` per-attempt timeout and `45s` turn deadline.
 
-- O moves are not scripted/fixed-priority fallback behavior.
-- O moves are legal and originate from routed provider/model decisions.
-- Strategically unsafe legal outputs that allow immediate X wins (when avoidable) are retried and logged as failed attempt legality.
-- Retry/failure paths preserve legal board state when no valid move is produced.
+## Production provenance evidence required for sign-off
 
-## DUE AFTER DEPLOYMENT
+Independent QA must attach authenticated production records for at least one full observed game, with one row per O-turn attempt containing all fields above.
 
-- Authenticated production evidence package with real routed provider/model/request IDs tied to observed turns.
-- Independent competitive-play assessment report over production-routed turns.
-- Signed independent QA verdict and governed release package correlation artifacts.
+Required validations on that evidence:
+
+- every applied O move is legal for that turn’s validated legal-move set;
+- malformed/illegal/retryable-failure attempts are visible in bounded retry chains;
+- provider/model/request identifiers correlate to routed live inference attempts.
+
+## Competitive-play production assessment required for sign-off
+
+Independent QA must run authenticated production human-vs-AI sessions and attach:
+
+- varied opening sequences/fork pressure scenarios;
+- correlated routed turn IDs per game;
+- observation notes showing non-scripted behavior across routed turns;
+- reviewer identity and timestamp for each assessed game.
+
+## Governed release linkage required for sign-off
+
+Release governance must attach:
+
+- tested immutable revision reference from CI;
+- deployed production revision reference;
+- independent reviewer sign-off that assessed behavior and provenance evidence map to the deployed revision.
+
+Completion is blocked until provenance evidence, competitive-play evidence, and governed release linkage are all attached by independent QA/release operations.
