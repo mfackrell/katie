@@ -278,7 +278,9 @@ try {
   await page.waitForFunction(expected =>
     document.querySelector('textarea[placeholder="Ask Acceptance…"]')?.value === expected,
     shortTyping.text,
-    { timeout: 10_000 },
+    // By default the wait looks only when the browser paints a frame. After a reload headless
+    // Chromium can stop painting: the draft was there, but nothing looked for ten seconds.
+    { timeout: 10_000, polling: 100 },
   );
   recordEvent("exact draft restored");
   diagnostics.phase = "long history and recovery";
@@ -295,7 +297,7 @@ try {
   await page.waitForFunction(
     () => window.__lastChatPayload?.message !== undefined,
     null,
-    { timeout: 10_000 },
+    { timeout: 10_000, polling: 100 },
   );
   const sent = await page.evaluate(() => window.__lastChatPayload?.message);
   if (sent !== "Quick Enter should send without waiting for draft debounce.") throw new Error("Enter submitted stale composer text: " + sent);
