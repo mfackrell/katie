@@ -91,7 +91,7 @@ export async function verifyDeployedPreview(preview:PreviewCandidate,contract:Br
 // The deployed acceptance object (single-shot and incremental build the same one).
 function deployedPreviewResult(preview:PreviewCandidate,contract:BrowserContract,projectId:string,origin:string,checks:AcceptanceCheck[],profiles:VisualCapture[]){
  const visualAcceptance=visualManifest({projectId,contractHash:digest(contract),headSha:preview.headSha,deploymentId:preview.deploymentId,statusId:preview.statusId,url:new URL(contract.path,origin).href},profiles);
- if(!visualAcceptance.passed&&checks.length){const failures=visualAcceptance.profiles.flatMap(p=>p.issues.map(i=>p.id+' '+i.element+': '+i.detail));checks[0]={...checks[0],passed:false,detail:('Rendered visual acceptance failed: '+failures.slice(0,8).join('; ')).slice(0,1900)};}
+ if(!visualAcceptance.passed&&checks.length){const failures=visualAcceptance.profiles.flatMap(p=>p.issues.map(i=>p.id+' '+i.element+': '+i.detail));checks[0]={name:checks[0].name,passed:false,detail:('Rendered visual acceptance failed: '+failures.slice(0,8).join('; ')).slice(0,1900)};}
  return{version:1,projectId,contractHash:digest(contract),headSha:preview.headSha,deploymentId:preview.deploymentId,statusId:preview.statusId,url:new URL(contract.path,origin).href,checkedAt:new Date().toISOString(),passed:visualAcceptance.passed&&checks.length===contract.scenarios.length&&checks.every((c,i)=>c.passed&&c.name===contract.scenarios[i].name),checks,visualAcceptance};
 }
 // Live verification of a release: the same contract, engine and protected access

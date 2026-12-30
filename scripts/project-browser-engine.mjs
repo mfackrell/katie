@@ -94,7 +94,7 @@ export function protectedPreviewHeaders(url, origin, original, cookies) {
 }
 /** Every request of the page stays on the verified origin, one hop at a time; what is refused is noted in `denied`.
  * Only this function decides what leaves the browser, for the signed-out contract and for a live check alike. */
-export async function confineContext(context, origin, {deployed, deadline, denied, serverErrors, hopMs, headers}) {
+export async function confineContext(context, origin, {deployed, deadline, denied, serverErrors, hopMs, headers, onSessionUnavailable}) {
   await context.route('**/*', async route => {
     const request = route.request();
     if (!localRequestAllowed(request.url(), origin, request.method())) {
@@ -111,6 +111,7 @@ export async function confineContext(context, origin, {deployed, deadline, denie
         const own = headers(request);
         const response = await route.fetch({ ...(own?{headers:own}:{}),maxRedirects: 0, timeout: Math.max(1, Math.min(hopMs, deadline - Date.now())) });
         if (response.status() >= 500 && request.isNavigationRequest()) serverErrors.push(response.status());
+        if (response.status() === 503 && request.method() === 'POST' && new URL(request.url()).pathname === '/api/session') onSessionUnavailable?.();
         const location = response.headers().location;
         if (location && response.status() >= 300 && response.status() < 400 &&
             !localRequestAllowed(new URL(location, request.url()).href, origin, request.method())) {
@@ -168,8 +169,11 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
     // Document responses with a server error status: an unhealthy deployment,
     // reported to unit execution as an infrastructure signal.
     const serverErrors = [];
+    // The deployment could not open any session (a test copy without the identity service): whatever a page shows only
+    // within a session cannot appear there. Such a failure says so; it stays a failure (see the release phase).
+    let sessionUnavailable = false;
     const signal = (message, expired = outOfTime(deadline)) => signals?.push({ index: scenarioIndex, message: message ?? null, expired: Boolean(message) && expired, serverErrors: [...serverErrors] });
-    await confineContext(context, origin, {deployed, deadline, denied, serverErrors, hopMs: deployed ? 20_000 : 10_000,
+    await confineContext(context, origin, {deployed, deadline, denied, serverErrors, hopMs: deployed ? 20_000 : 10_000, onSessionUnavailable: () => { sessionUnavailable = true; },
       headers: request => deployed ? protectedPreviewHeaders(request.url(), origin, request.headers(), cookies) : undefined});
       const page = await context.newPage();
       page.on('popup', popup => { denied.push('Unexpected popup blocked'); void popup.close(); });
@@ -283,7 +287,7 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
           // not measured is assumed to have passed.
           const expired = !error.visual && outOfTime(deadline), original = String(error.message);
           const message = (expired && !original.startsWith('budget-exceeded') ? budgetExceeded('during this scenario') + ' (' + original.slice(0, 300) + ')' : original).slice(0, 600);
-          report(false, message, error.visual ? null : {...(current ?? {step:null,action:null,selector:null}), message});
+          report(false, message, error.visual ? null : {...(current ?? {step:null,action:null,selector:null}), message, ...(sessionUnavailable && !denied.length ? {sessionUnavailable} : {})});
         }
       }
       finally {
@@ -388,7 +392,8 @@ export function assembleMatrixReport(contract,profiles,results,{budgetMs,seconds
   const folded=foldFindings(grouped,profiles);
   if(folded.length)segments.push('Rendered visual acceptance failed: '+folded[0],...folded.slice(1));
   if(!segments.length)return{name:scenario.name,passed:true,detail:'Approved rendered application assertions passed in '+describeProfiles(profiles)};
-  return{name:scenario.name,passed:false,detail:boundedJoin(segments,DETAIL_LIMIT)};
+  const unseen=functional.size>0&&!visual.length&&[...functional.values()].every(failure=>failure.sessionUnavailable);
+  return{name:scenario.name,passed:false,detail:boundedJoin(segments,DETAIL_LIMIT),...(unseen?{sessionUnavailable:true}:{})};
  });
  // One entry per finding across scenarios, for structured consumers.
  const issues=[];
