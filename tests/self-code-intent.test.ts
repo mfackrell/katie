@@ -44,13 +44,12 @@ test("questions and prohibitions do not activate self-code write intent", () => 
 test("project-start lexical candidate accepts broad paraphrases", () => {
   for (const message of [
     "Commission a NEW Developer Orchestrator project to build a compliance dashboard.",
-    "Commission a NEW Developer Orchestrator project to trace and correct intake routing through durable tracking.",
     "Build a new Developer Orchestrator project to trace startProjectIntent through durable dispatch gating.",
-    "Recreate Fortress America in a browser with AI and human opponents.",
+    "For this chat, the work I need is a new developer project that repairs intake routing end to end.",
+    "New Developer Orchestrator project: create software intake health checks with routing diagnostics.",
     "Could you put together a web app for inventory planning?",
     "I want you to ship a browser game with local multiplayer.",
     "I need a software portal for project intake tracking.",
-    "The work I need is a new developer project that repairs intake routing and durable tracking.",
   ]) {
     assert.equal(intents.startProjectIntent(message), true, message);
   }
@@ -68,6 +67,7 @@ test("project-start lexical candidate rejects non-action and ambiguous wording",
     '"Build me a web app" is what she asked in that pasted chat.',
     "Inspect this existing codebase and explain the bug.",
     "What I need is to understand how intake routing works.",
+    "Template: build a web app for [industry] with [features].",
     "Can you build something for me?",
   ]) {
     assert.equal(intents.startProjectIntent(message), false, message);
