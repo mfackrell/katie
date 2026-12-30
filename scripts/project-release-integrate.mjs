@@ -5,7 +5,7 @@
 // baseline; the default branch has usually moved since. The integration commit
 // is the CURRENT default-branch tree with the project's change to the approved
 // scope merged into it: what the project did to an approved prefix between the
-// baseline and the verified head, and nothing else. A file that both sides
+// baseline (or its latest released head) and the verified head, and nothing else. A file that both sides
 // changed is merged line by line; what the default branch gained since the
 // baseline is never replaced by the project's older copy, and a change that
 // cannot be merged refuses the release. The result is asserted, not assumed:
@@ -120,13 +120,25 @@ function commitFacts(git, commit) {
   return {tree: /^tree ([a-f0-9]{40})$/m.exec(header)?.[1] ?? null, parents: [...header.matchAll(/^parent ([a-f0-9]{40})$/gm)].map(match => match[1])};
 }
 
+// Where the project's change begins: at the newest verified head of its own line that a release already brought into the
+// default branch, or else where its line left the default branch. A repair of a released project continues its line; what
+// an earlier release delivered is in the default branch already, and the default branch may have changed it since.
+function projectBaseline(git, baseSha, verifiedSha) {
+  let baseline;
+  try { baseline = git(['merge-base', baseSha, verifiedSha]).trim(); }
+  catch { throw new ReleaseRefusal('integration_baseline_unavailable', 'The verified head and the default branch have no common commit.'); }
+  const line = new Set(git(['rev-list', verifiedSha, '^' + baseline]).split('\n').filter(Boolean));
+  const released = git(['log', '--first-parent', '--format=%B', baseline + '..' + baseSha])
+    .matchAll(/^Integrates the verified project head ([a-f0-9]{40}) into /gm);
+  for (const [, head] of released) if (line.has(head)) return head;
+  return baseline;
+}
+
 // The default-branch tree at `baseSha` with the project's change to the approved prefixes merged into it.
 function mergedTree(git, baseSha, verifiedSha, prefixes) {
   const base = commitFacts(git, baseSha), verified = commitFacts(git, verifiedSha);
   if (!base.tree || !verified.tree) throw new ReleaseRefusal('integration_invalid', 'Commit objects unavailable.');
-  let baseline;
-  try { baseline = git(['merge-base', baseSha, verifiedSha]).trim(); }
-  catch { throw new ReleaseRefusal('integration_baseline_unavailable', 'The verified head and the default branch have no common commit.'); }
+  const baseline = projectBaseline(git, baseSha, verifiedSha);
   // The project alone: its baseline with every approved prefix as the verified head has it.
   let project = commitFacts(git, baseline).tree;
   for (const prefix of prefixes) {
@@ -140,7 +152,7 @@ function mergedTree(git, baseSha, verifiedSha, prefixes) {
     if (!project) throw new ReleaseRefusal('integration_invalid', 'The integration would empty the repository.');
   }
   const change = git(['commit-tree', project, '-p', baseline, '--no-gpg-sign', '-m', 'Project change']).trim();
-  try { return git(['-c', 'merge.renames=false', 'merge-tree', '--write-tree', '--name-only', '--no-messages', baseSha, change]).trim(); }
+  try { return git(['-c', 'merge.renames=false', 'merge-tree', '--write-tree', '--name-only', '--no-messages', '--merge-base=' + baseline, baseSha, change]).trim(); }
   catch (error) {
     if (error?.status !== 1) throw error;
     const paths = String(error.stdout).trim().split('\n').slice(1);

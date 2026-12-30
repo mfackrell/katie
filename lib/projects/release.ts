@@ -149,6 +149,8 @@ export type ReleaseDeps = {
   productionDeploy(hook: string): Promise<ProductionDeploy>;
   /** The other releases of the repository in merging, live_verifying or awaiting_production; rejects when they cannot be read. */
   siblingReleases(repository: string, exceptId: string): Promise<SiblingRelease[]>;
+  /** The verified heads that earlier releases of the project merged, newest first; rejects when they cannot be read. */
+  mergedHeads(projectId: string, exceptId: string): Promise<string[]>;
   env: Record<string, string | undefined>;
   now(): number;
   nonce(): string;
@@ -582,6 +584,18 @@ async function requested(ctx: Ctx): Promise<number> {
   return ctx.policy.pollSeconds.dispatch;
 }
 
+// The tree the project's change begins at, as the integration builder finds it: the newest head of its own line that an
+// earlier release merged, or else the commit its line left the default branch at.
+async function projectBaselineTree(ctx: Ctx, base: string): Promise<string | undefined> {
+  const verified = ctx.row.verified_sha;
+  for (const head of await ctx.deps.mergedHeads(ctx.row.project_id, ctx.row.id)) {
+    const {data} = await ctx.gh.repos.compareCommitsWithBasehead({...ctx.repo, basehead: head + '...' + verified, per_page: 1});
+    if (data.status === 'ahead' || data.status === 'identical') return (await ctx.gh.git.getCommit({...ctx.repo, commit_sha: head})).data.tree.sha;
+  }
+  const {data} = await ctx.gh.repos.compareCommitsWithBasehead({...ctx.repo, basehead: base + '...' + verified, per_page: 1});
+  return data.merge_base_commit?.commit.tree.sha;
+}
+
 async function integrating(ctx: Ctx): Promise<number> {
   const observed = await observeDispatch(ctx, 'integrate');
   if ('wait' in observed) return observed.wait;
@@ -606,10 +620,9 @@ async function integrating(ctx: Ctx): Promise<number> {
   if (p.state !== 'open' || p.draft || p.head.sha !== integration || p.head.ref !== branch || p.head.repo?.full_name !== r.repository || p.base.ref !== defaultBranch)
     return invalid('pull_request_invalid', 'The release pull request does not present the integration commit to the default branch.');
   if (head.data.object.sha !== base) return ctx.reintegrate('base_moved', {baseSha: base, observedBase: head.data.object.sha, integrationSha: integration, prNumber: pr});
-  const [baseCommit, verifiedCommit, compared] = await Promise.all([ctx.gh.git.getCommit({...ctx.repo, commit_sha: base}),
+  const [baseCommit, verifiedCommit, baseline] = await Promise.all([ctx.gh.git.getCommit({...ctx.repo, commit_sha: base}),
     ctx.gh.git.getCommit({...ctx.repo, commit_sha: r.verified_sha}),
-    ctx.gh.repos.compareCommitsWithBasehead({...ctx.repo, basehead: base + '...' + r.verified_sha, per_page: 1})]);
-  const baseline = compared.data.merge_base_commit?.commit.tree.sha;
+    projectBaselineTree(ctx, base)]);
   let violation: string | null;
   try {
     if (!baseline) throw new Unverifiable('The common commit is unavailable');
@@ -1331,6 +1344,12 @@ export function projectReleaseDeps(startedAt: number): ReleaseDeps {
         .eq('repository', repository).in('state', ['merging', 'live_verifying', 'awaiting_production']).limit(50).returns<SiblingRelease>();
       if (error) throw Error('Release state lookup failed: ' + error.message.slice(0, 200));
       return (data ?? []).filter(row => row.id !== exceptId);
+    },
+    async mergedHeads(projectId: string, exceptId: string) {
+      const {data, error} = await getSupabaseAdminClient().from('project_releases').select('id,verified_sha,merge_sha')
+        .eq('project_id', projectId).order('created_at', {ascending: false}).limit(50).returns<{id: string; verified_sha: string; merge_sha: string | null}>();
+      if (error) throw Error('Release state lookup failed: ' + error.message.slice(0, 200));
+      return (data ?? []).filter(row => row.id !== exceptId && row.merge_sha).map(row => row.verified_sha);
     },
     async productionDeploy(hook: string): Promise<ProductionDeploy> {
       // The hook URL is a credential: it never appears in a reason, a record or a log. This never throws.

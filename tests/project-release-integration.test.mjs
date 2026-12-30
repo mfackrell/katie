@@ -231,6 +231,40 @@ test('integration commit: an already integrated scope and a project without a ch
   } finally { f.done(); }
 });
 
+test('a repair of a released project brings only what changed since that release, whatever the default branch did to it meanwhile', () => {
+  const f = fixture();
+  try {
+    const message = verifiedSha => releaseCommitMessage({title: 'fixture', verifiedSha, baseSha: f.base, defaultBranch: 'trunk', prefixes,
+      projectId: '00000000-0000-4000-8000-000000000001', issueNumber: 1});
+    const first = buildReleaseIntegration({repo: f.repo, baseSha: f.base, verifiedSha: f.verified, prefixes, message: message(f.verified)});
+    git(f.repo, 'reset', '-q', '--hard', first.integrationSha);
+    // The default branch then changes a file the release delivered; the project repairs another part of what it delivered.
+    const later = commit(f.repo, 'later work', {'lib/feature/util.ts': 'util v3 (default branch)\n', 'README.md': 'later\n'});
+    git(f.repo, 'checkout', '-q', 'run/verified');
+    const repaired = commit(f.repo, 'repair', {'app/feature/page.tsx': 'page (repaired)\n', 'app/feature/keep.tsx': lines('keep', 'end (repaired)')});
+    git(f.repo, 'checkout', '-q', 'trunk');
+    const built = buildReleaseIntegration({repo: f.repo, baseSha: later, verifiedSha: repaired, prefixes, message: message(repaired)});
+    assert.deepEqual([...built.changed].sort(), ['app/feature/keep.tsx', 'app/feature/page.tsx']);
+    assert.equal(git(f.repo, 'show', built.integrationSha + ':lib/feature/util.ts'), 'util v3 (default branch)');
+    assert.equal(git(f.repo, 'show', built.integrationSha + ':app/feature/keep.tsx'), lines('keep (default branch)', 'end (repaired)').trim());
+    assert.deepEqual([...checkReleaseIntegration({repo: f.repo, baseSha: later, integrationSha: built.integrationSha, verifiedSha: repaired, prefixes}).changed].sort(),
+      ['app/feature/keep.tsx', 'app/feature/page.tsx']);
+    // A second repair starts at the newest release, and a real clash with later work is still refused.
+    git(f.repo, 'reset', '-q', '--hard', built.integrationSha);
+    const newest = commit(f.repo, 'more work', {'app/feature/page.tsx': 'page (default branch)\n'});
+    git(f.repo, 'checkout', '-q', 'run/verified');
+    const second = commit(f.repo, 'second repair', {'docs/feature.md': 'doc v3 (project)\n'});
+    assert.deepEqual(buildReleaseIntegration({repo: f.repo, baseSha: newest, verifiedSha: second, prefixes, message: message(second)}).changed, ['docs/feature.md']);
+    const clash = commit(f.repo, 'clash', {'app/feature/page.tsx': 'page (project again)\n'});
+    assert.throws(() => buildReleaseIntegration({repo: f.repo, baseSha: newest, verifiedSha: clash, prefixes, message: message(clash)}),
+      error => refusedAs('integration_conflict')(error) && error.message.endsWith(': app/feature/page.tsx'));
+    // A release of another line of work says nothing about this one.
+    git(f.repo, 'checkout', '-q', '-b', 'run/other', f.baseline);
+    const other = commit(f.repo, 'other project', {'tests/feature/b.test.mjs': 'other\n'});
+    assert.deepEqual(buildReleaseIntegration({repo: f.repo, baseSha: newest, verifiedSha: other, prefixes, message: message(other)}).changed, ['tests/feature/b.test.mjs']);
+  } finally { f.done(); }
+});
+
 test('integration commit is refused, and names the files, when both sides changed the same lines', () => {
   for (const [moved, path] of [[{'lib/feature/util.ts': 'util v1 (default branch)\n'}, 'lib/feature/util.ts'],
     [{'app/feature/old.tsx': 'old (default branch)\n'}, 'app/feature/old.tsx']]) {

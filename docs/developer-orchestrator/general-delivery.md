@@ -1845,7 +1845,8 @@ Every other project keeps every rule it has.
   default branch to it only when the gate succeeded. It then starts the
   migration workflow.
 - **Integration is a merge.** What the project changed under its approved scope
-  since its baseline is merged into the default branch's current tree
+  since its baseline, or for a repair since its line's latest release, is
+  merged into the default branch's current tree
   (`scripts/project-release-integrate.mjs`), and `ci` runs on the result. Work
   that reached the same files meanwhile stays. Where both changed the same
   lines the release fails with `integration_conflict` and names the files;

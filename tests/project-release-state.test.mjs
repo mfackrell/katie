@@ -90,7 +90,7 @@ function world(options = {}) {
     // Every impediment that was stated (not deduplicated), the production heads recorded, the requests counted before the
     // hook call ('requesting') and the recorded answers ('requested' / 'failed'), the hook calls, and the sibling releases.
     statements: [], headRecords: [], requesting: [], productionRequests: [], hookCalls: [], hookRefuses: false, hookAnswer: null, hookThrows: null,
-    failRequesting: false, siblings: [],
+    failRequesting: false, siblings: [], mergedHeads: [],
     // Every call the release store refused as the database would (or that the release must never make): the release
     // only logs such an error, so each tick fails the test when it made one.
     refused: [],
@@ -288,6 +288,7 @@ function world(options = {}) {
     archiveJson: zip => w.receiptFor(w.releaseRuns.find(run => run.id === Number(Buffer.from(zip).toString()))),
     immutableUrl: raw => raw,
     siblingReleases: async (repository, exceptId) => { assert.equal(repository, w.row.repository); assert.equal(exceptId, w.row.id); return w.siblings.map(other => ({...other})); },
+    mergedHeads: async (projectId, exceptId) => { assert.equal(projectId, w.row.project_id); assert.equal(exceptId, w.row.id); return [...w.mergedHeads]; },
     productionDeploy: async hook => {
       w.events.push('hook');
       w.hookCalls.push({hook, at: clock, head: w.head, requests: w.row.production_requests, headRequests: w.row.production_head_requests});
@@ -547,6 +548,34 @@ test('release: an integration receipt that names another head or a scope violati
   await v.tick(); await v.tick();
   assert.equal(v.row.state, 'failed');
   assert.equal(v.row.failure_reason, 'integration_scope_violation');
+});
+
+test('release: a repair of a released project is compared with its last release, also where it takes back what that release changed', async () => {
+  const EARLIER = '12'.repeat(20), OTHER = '34'.repeat(20);
+  // The earlier release changed a file (old -> R), which the default branch now holds; the repair restores the original.
+  const run = async (mergedHeads, integration = 'old') => {
+    const w = world(), {compareCommitsWithBasehead} = w.gh.repos, {getCommit} = w.gh.git, compared = [];
+    w.mergedHeads = mergedHeads;
+    const trees = {tb: 'R', ti: integration, tv: 'old', tr: 'R', tm: 'old'};
+    w.gh.git.getTree = async ({tree_sha: id}) => ({data: {tree: trees[id] ? [{path: 'app', type: 'tree', sha: 'app-' + trees[id], mode: '040000'}]
+      : id.startsWith('app-') ? [{path: 'feature', type: 'tree', sha: id.slice(4), mode: '040000'}] : []}});
+    w.gh.git.getCommit = async args => args.commit_sha === EARLIER ? {data: {sha: EARLIER, tree: {sha: 'tr'}, parents: []}} : getCommit(args);
+    w.gh.repos.compareCommitsWithBasehead = async args => {
+      compared.push(args.basehead);
+      const [from, to] = args.basehead.split('...');
+      if (to !== VERIFIED) return compareCommitsWithBasehead(args);
+      return {data: from === EARLIER ? {status: 'ahead', behind_by: 0} : {status: 'diverged', behind_by: 1, merge_base_commit: {commit: {tree: {sha: 'tm'}}}}};
+    };
+    await w.tick(); await w.tick();
+    return {row: w.row, compared};
+  };
+  const repaired = await run([OTHER, EARLIER]);
+  assert.equal(repaired.row.failure_reason, null);
+  assert.notEqual(repaired.row.state, 'integrating');
+  assert.deepEqual(repaired.compared, [OTHER + '...' + VERIFIED, EARLIER + '...' + VERIFIED]);
+  // The repair missing from the integration is still refused, and a release of another line is no baseline.
+  assert.equal((await run([EARLIER], 'R')).row.failure_reason, 'integration_scope_violation');
+  assert.equal((await run([OTHER])).row.failure_reason, 'integration_scope_violation');
 });
 
 test('release: under the approved scope the integration keeps what the default branch gained since the baseline', async () => {
@@ -1496,7 +1525,18 @@ test('release: the real sibling lookup reads the other releases of the repositor
     assert.equal(url.searchParams.get('state'), 'in.("merging","live_verifying","awaiting_production")');
     assert.equal(url.searchParams.get('limit'), '50');
     assert.equal(calls[0].init.method, 'GET');
+    // The merged heads of the project, newest first: a release that never merged, and this release itself, are none.
+    globalThis.fetch = async (url, init) => {
+      calls.push({url: String(url), init});
+      return new Response(JSON.stringify([{id: self, verified_sha: VERIFIED, merge_sha: BASE}, {id: other, verified_sha: LATER, merge_sha: null},
+        {id: randomUUID(), verified_sha: NEWER, merge_sha: BASE}]), {status: 200});
+    };
+    assert.deepEqual(await deps.mergedHeads(PROJECT, self), [NEWER]);
+    const merged = new URL(calls[1].url);
+    assert.equal(merged.searchParams.get('project_id'), 'eq.' + PROJECT);
+    assert.equal(merged.searchParams.get('order'), 'created_at.desc');
     globalThis.fetch = async () => new Response('permission denied for table project_releases', {status: 401});
+    await assert.rejects(deps.mergedHeads(PROJECT, self), /^Error: Release state lookup failed: permission denied for table project_releases$/);
     await assert.rejects(deps.siblingReleases(REPO, self), /^Error: Release state lookup failed: permission denied for table project_releases$/);
   } finally {
     globalThis.fetch = saved.fetch;
