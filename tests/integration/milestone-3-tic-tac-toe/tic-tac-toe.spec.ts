@@ -65,7 +65,11 @@ function createRequest(payload: unknown): Request {
   });
 }
 
-function providerResponse(provider: string, model: string, text: string): ProviderResponse {
+function providerResponse(
+  provider: ProviderResponse['provider'],
+  model: string,
+  text: string,
+): ProviderResponse {
   return {
     text,
     provider,
@@ -125,7 +129,9 @@ describe('tic-tac-toe routed AI API', () => {
 
   it('routes default turns to anthropic sonnet and returns top-level provider/model', async () => {
     const anthropicModel = 'claude-sonnet-5-5-20260101';
-    const generate = vi.fn(async () => providerResponse('anthropic', anthropicModel, '{"move":4}'));
+    const generate = vi.fn<LlmProvider['generate']>(async () =>
+      providerResponse('anthropic', anthropicModel, '{"move":4}'),
+    );
     const anthropicProvider = providerWithGenerate('anthropic', [anthropicModel], generate);
     const openaiProvider = providerWithGenerate(
       'openai',
@@ -157,8 +163,12 @@ describe('tic-tac-toe routed AI API', () => {
     ]);
     expect(chooseProviderCall[3]).toMatchObject({ requiredProvider: 'anthropic' });
 
-    const generateCall = generate.mock.calls[0][0] as { modelId: string };
-    expect(generateCall.modelId).toBe(anthropicModel);
+    const generateCall = generate.mock.calls.at(0);
+    expect(generateCall).toBeDefined();
+    if (!generateCall) {
+      throw new Error('Expected provider.generate to be called once');
+    }
+    expect(generateCall[0].modelId).toBe(anthropicModel);
   });
 
   it('uses the selected dropdown model when it is offered', async () => {
