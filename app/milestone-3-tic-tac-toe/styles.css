@@ -158,6 +158,17 @@
     grid-template-rows: auto auto auto auto auto;
   }
 
+  .ttt-mode-controls {
+    flex-wrap: nowrap;
+    gap: 0.4rem;
+  }
+
+  .ttt-mode-controls button {
+    flex: 1 1 0;
+    position: relative;
+    z-index: 4;
+  }
+
   .ttt-page > * {
     max-width: min(100%, 17.5rem);
   }
