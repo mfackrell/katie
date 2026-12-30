@@ -304,20 +304,20 @@ test('root-page project specification dispatch carries the exact approved cumula
 
 test('a repair is dispatched with the approved milestone and its findings, read twice from the saved records',async()=>{
  const {unpackDevelopmentRequest}=await import('../scripts/request-envelope.mjs'),{gameFixture}=await import('./fixtures/game-project.mjs'),modelId='gpt-5.3-codex';
- const {digest}=modules()('@/lib/projects/contract'),fixture=gameFixture(),findings='TARGETED REPAIR ONLY. Fix these findings:\n1. State ✓: expected "Ready", received ""\n2. Keyboard: no visible focus';
+ const {digest}=modules()('@/lib/projects/contract'),fixture=gameFixture(),findings='TARGETED REPAIR ONLY. Fix these findings:\n1. State ✓: expected "Ready", received ""\n2. Keyboard: no visible focus',live=[{name:'State',signedIn:false,steps:[{action:'goto',path:'/'},{action:'click',selector:'#ready'},{action:'expectText',selector:'#state',value:'Ready'}]}];
  for(const profile of ['software','game']){
   const spec={name:'Root app',summary:'Renders its state',requirements:['Render the state'],allowedPaths:['app/page.tsx'],milestones:[{title:'App',instruction:'Build the root app',contract:fixture.contract}],finalContract:fixture.contract,...(profile==='game'?{game:fixture.game}:{})};
   const projectId=randomUUID(),missionId=randomUUID(),scopeHash='b'.repeat(64),lease=randomUUID(),task={...baseTask(),kind:'development',status:'dispatching',input:'Repair the milestone',repository_id:randomUUID(),repository_full_name:'owner/repo'};
   const binding={version:1,projectId,baseSha:'c'.repeat(40),baselineSha:'a'.repeat(40),allowedPaths:spec.allowedPaths,contractHash:digest(fixture.contract),contract:fixture.contract,scopeHash};
   const project={id:projectId,profile,objective:'Show me the state.',clarifications:'With a keyboard.',status:'running',approval_hash:scopeHash,approved_hash:scopeHash,active_mission_id:missionId,spec};
-  const evidence={approvedMilestone:{index:0,total:1,unresolvedFindings:findings}},rows={mission_assignments:{mission_id:missionId},project_runs:{mission_id:missionId,milestone_index:0,binding},work_projects:project,agent_missions:{project_evidence:evidence},benchmark_full_project_bindings:null,repo_sync_runs:{repository_full_name:'owner/repo'},managed_agents:{id:task.agent_id,actor_id:task.actor_id,config:task.snapshot}};
-  let published=[];
-  const db={rpc:async(n,a)=>{if(n==='save_project_development_dispatch'){Object.assign(task,{status:a.p_status,details:a.p_detail,external:a.p_external});return{data:task,error:null};}return{data:true,error:null};},from(table){const q={select:()=>q,eq:()=>q,maybeSingle:async()=>({data:table in rows?structuredClone(rows[table]):task,error:null}),update:async p=>{Object.assign(task,p);return{error:null};}};return q;}};
+  const evidence={approvedMilestone:{index:0,total:1,unresolvedFindings:findings}},rows={mission_assignments:{mission_id:missionId},project_runs:{mission_id:missionId,milestone_index:0,binding},work_projects:project,agent_missions:{project_evidence:evidence},project_definitions:{definition:{context:[],outcomes:[{statements:[1],criteria:['The state is right.'],verify:[{live:'State'}]}],live}},benchmark_full_project_bindings:null,repo_sync_runs:{repository_full_name:'owner/repo'},managed_agents:{id:task.agent_id,actor_id:task.actor_id,config:task.snapshot}};
+  let published=[],context;
+  const db={rpc:async(n,a)=>{if(n==='save_project_development_dispatch'){Object.assign(task,{status:a.p_status,details:a.p_detail,external:a.p_external});return{data:task,error:null};}return{data:true,error:null};},from(table){const q={select:()=>q,eq:()=>q,order:()=>q,limit:()=>q,maybeSingle:async()=>({data:table in rows?structuredClone(rows[table]):task,error:null}),update:async p=>{Object.assign(task,p);return{error:null};}};return q;}};
   class GitHub{users={getAuthenticated:async()=>({data:{login:'owner',type:'User'}})};repos={get:async()=>({data:{owner:{login:'owner',type:'User'}}})};actions={getWorkflow:async()=>({data:{path:'.github/workflows/autonomous-development.yml',state:'active'}})};issues={create:async p=>{published.push(p.body);return{data:{number:7,html_url:'https://github.com/owner/repo/issues/7'}};}};}
   const old=process.env.GITHUB_TOKEN;process.env.GITHUB_TOKEN='fixture-only';
   try{
    const load=modules({'@octokit/rest':{Octokit:GitHub},'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/data/persistence-store':{getChatById:async()=>({actorId:task.actor_id})},'@/lib/providers':{getAvailableProviders:()=>[{name:'openai'}]},'@/lib/router/master-router':{chooseProvider:async()=>({provider:{name:'openai'},modelId,fallbackChain:[]})}});
-   const {dispatchDevelopment}=load('@/lib/agents/development'),context=await load('@/lib/projects/store').getDevelopmentProjectContext(task.id,true);
+   const {dispatchDevelopment}=load('@/lib/agents/development');context=await load('@/lib/projects/store').getDevelopmentProjectContext(task.id,true);
    // Findings that changed since the job took its context are another approved request.
    evidence.approvedMilestone.unresolvedFindings=findings+'\n3. Something else';
    await assert.rejects(dispatchDevelopment(structuredClone(task),context,lease),/Project dispatch does not match approved DB binding/);assert.equal(published.length,0);
@@ -325,6 +325,8 @@ test('a repair is dispatched with the approved milestone and its findings, read 
    assert.equal((await dispatchDevelopment(task,context,lease)).status,'submitted',task.details);
   }finally{if(old===undefined)delete process.env.GITHUB_TOKEN;else process.env.GITHUB_TOKEN=old;}
   const request=unpackDevelopmentRequest(published[0]),milestone={title:'App',...(profile==='software'?{summary:spec.summary}:{}),instruction:'Build the root app',requirements:spec.requirements,allowedPaths:spec.allowedPaths,unresolvedFindings:findings};
+  // The frozen definition of done travels whole, beside what failed.
+  milestone.definitionOfDone={rule:context.approvedMilestone.definitionOfDone.rule,outcomes:[['The state is right.']],live};
   assert.equal(published.length,1);
   assert.ok(request.includes(`ORIGINAL USER OUTCOME (authoritative; do not replace with assistant summaries):\nORIGINAL USER OUTCOME (authoritative):\nShow me the state.\nWith a keyboard.\n\nAPPROVED MILESTONE (source-bound):\n${JSON.stringify(milestone)}\n\nRepair the milestone\n\n## Saved agent responsibilities`),request.slice(0,3000));
  }

@@ -1,12 +1,13 @@
 import { getSupabaseAdminClient } from '@/lib/data/supabase/admin';
 import { rpc, readMission } from '@/lib/missions/store';
 import type { ProjectPlan } from './contract';
+import type { DefinitionOfDone } from './definition-of-done';
 export type BrowserContract = ProjectPlan['finalContract'];
 export type Context = {
     organizationVersion?:number;
     /** Authoritative owner-authored outcome, not model-generated expansion. */
     originalUserOutcome?: string;
-    approvedMilestone?: {title:string;summary?:string;instruction:string;requirements:unknown;allowedPaths:string[];unresolvedFindings?:string};
+    approvedMilestone?: {title:string;summary?:string;instruction:string;requirements:unknown;allowedPaths:string[];unresolvedFindings?:string;definitionOfDone?:Record<string,unknown>};
     game?: ProjectPlan['game'];
     gameFinal?: boolean;
     version: 1;
@@ -80,6 +81,12 @@ export async function approvedPlan(id: string): Promise<ProjectPlan | null> { co
 /** The findings a repair started with. A start that an earlier version saved holds the last detail of its project there, whatever it was. */
 async function unresolvedFindings(missionId: string): Promise<string | null> { const { data, error } = await getSupabaseAdminClient().from('agent_missions').select('project_evidence').eq('id', missionId).maybeSingle<{ project_evidence: { approvedMilestone?: { unresolvedFindings?: unknown } } | null }>(); if (error)
     throw Error('Saved development evidence unavailable'); const findings = data?.project_evidence?.approvedMilestone?.unresolvedFindings; return typeof findings === 'string' && /^(?:TARGETED REPAIR ONLY|Actual deployed browser acceptance failed)\./.test(findings) ? findings : null; }
+/**
+ * The frozen definition of done, for the coder and the reviewer of the run. Production is judged by it, so a repair that
+ * reads only what failed can break what passed. The criteria and the live checks are given as they are, never shortened.
+ */
+async function definitionForCoding(projectId: string): Promise<Record<string, unknown> | null> { const { data, error } = await getSupabaseAdminClient().from('project_definitions').select('definition').eq('project_id', projectId).order('version', { ascending: false }).limit(1).maybeSingle<{ definition: Pick<DefinitionOfDone, 'outcomes' | 'live'> }>(); if (error)
+    throw Error('Definition of done unavailable: ' + error.message); return data ? { rule: 'Frozen. After the release every criterion and every live check here must hold on production, also those that pass today. No change may break, weaken or work around one; a check that reads an answer of the server fixes the shape of that answer.', outcomes: data.definition.outcomes.map(o => o.criteria), live: data.definition.live } : null; }
 export async function getDevelopmentProjectContext(jobId: string, forDispatch = false): Promise<Context | null> { const db = getSupabaseAdminClient(); const { data: j, error: e } = await db.from('mission_assignments').select('mission_id').eq('id', jobId).maybeSingle<{
     mission_id: string;
 }>(); if (e)
@@ -90,8 +97,8 @@ export async function getDevelopmentProjectContext(jobId: string, forDispatch = 
     throw Error('Approved project scope is unavailable or changed');
     if(forDispatch&&p.profile==='game'&&!await projectRpc<boolean>('game_project_specialist_valid',{p_id:p.id}))throw Error('Pinned game specialist changed before dispatch');
     // The objective of a coding assignment names the approved milestone and the findings of a repair. The coder reads both here.
-    const spec=p.spec,stage=spec&&p.approved_hash===p.approval_hash?spec.milestones[r.milestone_index]:undefined,findings=stage?await unresolvedFindings(j.mission_id):null;
-    return {...r.binding,...(p.organization_version===1?{organizationVersion:1}:{}),...(spec&&stage?{originalUserOutcome:`ORIGINAL USER OUTCOME (authoritative):\n${p.objective}\n${p.clarifications}`,approvedMilestone:{title:stage.title,...(p.profile==='game'?{}:{summary:spec.summary}),instruction:stage.instruction,requirements:spec.requirements,allowedPaths:spec.allowedPaths,...(findings?{unresolvedFindings:findings}:{})}}:{}),...(p.profile==='game'&&spec?.game?{game:spec.game,gameFinal:r.milestone_index===spec.milestones.length-1}:{})}; }
+    const spec=p.spec,stage=spec&&p.approved_hash===p.approval_hash?spec.milestones[r.milestone_index]:undefined,findings=stage?await unresolvedFindings(j.mission_id):null,definitionOfDone=stage?await definitionForCoding(p.id):null;
+    return {...r.binding,...(p.organization_version===1?{organizationVersion:1}:{}),...(spec&&stage?{originalUserOutcome:`ORIGINAL USER OUTCOME (authoritative):\n${p.objective}\n${p.clarifications}`,approvedMilestone:{title:stage.title,...(p.profile==='game'?{}:{summary:spec.summary}),instruction:stage.instruction,requirements:spec.requirements,allowedPaths:spec.allowedPaths,...(findings?{unresolvedFindings:findings}:{}),...(definitionOfDone?{definitionOfDone}:{})}}:{}),...(p.profile==='game'&&spec?.game?{game:spec.game,gameFinal:r.milestone_index===spec.milestones.length-1}:{})}; }
 export const acceptanceBinding = (c: Context) => ({ projectId: c.projectId, contractHash: c.contractHash, scenarioNames: c.contract.scenarios.map(s => s.name),...(c.cumulativePaths?{packageScope:{baseSha:c.baseSha,paths:c.allowedPaths}}:{}) });
 export async function milestoneEvidence(runs: Run[]) { const result = []; for (const r of runs.filter(r => r.outcome)) {
     const { mission } = await readMission(r.mission_id);

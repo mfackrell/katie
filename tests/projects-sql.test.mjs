@@ -102,6 +102,7 @@ test('projects: real PostgreSQL idempotency, scope, lifecycle fencing and aggreg
   assert.equal((await db.query('select count(*) n from project_runs where project_id=$1 and outcome->>\'infrastructure_retry\'=\'true\'',[fixtureProject])).rows[0].n,'1');
   await db.query('rollback');
   await db.query('reset role');
+  await db.query(readFileSync('supabase/migrations/20261229190000_definition_of_done.sql','utf8').match(/create table if not exists public\.project_definitions\([\s\S]*?\n\);/)[0]);
   await db.query(readFileSync('supabase/migrations/20261026120000_project_completion_control.sql','utf8'));
   await db.query(readFileSync('supabase/migrations/20261028150650_project_paused_watchdog.sql','utf8'));
   await db.query('set role service_role');

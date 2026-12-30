@@ -2040,6 +2040,9 @@ the database compares the recorded results with every outcome (`PROJECT_RELEASE_
 
 - A failure on production closes the release and returns the project to the repair of its accepted package with the
   findings (`project_release_return`), once per outcome. The second failure of the same outcome stops and is reported.
+- The coder and the reviewer of every run read the whole frozen definition, the criteria and the live checks, beside the
+  findings of a repair (`definitionForCoding` in `lib/projects/store.ts`). A repair that reads only what failed can
+  break what passed.
 - A completed project stays completed (`PROJECT_COMPLETION_TERMINAL`). It returns to work only through such a recorded
   failure. No resume, schedule or recovery can start it.
 - An amendment of a released project verifies the live result again. No development starts unless that fails.
