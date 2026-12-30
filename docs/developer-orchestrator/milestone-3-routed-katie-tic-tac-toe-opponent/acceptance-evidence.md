@@ -1,21 +1,31 @@
-# Milestone 3 routed tic-tac-toe opponent acceptance evidence
+# Milestone 3 acceptance evidence (development stage)
 
-## Implemented acceptance scope
+## Implemented behavior in this revision
 
-- Browser route remains `/milestone-3-tic-tac-toe` with required anchors (`h1`, mode controls, `#status`, `#board`, `#new-game`).
-- Two-player mode remains unchanged (alternating turns, overwrite prevention, win/draw detection, terminal lock, reset behavior).
-- Vs-AI mode sends each O turn to server route `/api/milestone-3-tic-tac-toe` and applies O only from validated server success.
-- Signed-out/unauthorized AI requests return explicit auth-required outcomes and keep the board at the last legal human state.
+- `/milestone-3-tic-tac-toe` keeps baseline UI anchors and gameplay rules.
+- `two-player` mode remains local and unchanged (turn alternation, overwrite blocking, win/draw lock, reset).
+- `vs-ai` mode now requests every O turn from `/api/milestone-3-tic-tac-toe` with board + legal moves.
+- The server endpoint validates request shape, board legality, and legal-move membership before applying O.
+- Routed provider responses are parsed as strict structured move output with bounded retries.
+- Malformed, illegal, empty, or retryable provider failures exhaust into an explicit visible in-page AI failure state.
+- Strategically unsafe legal moves that allow immediate X wins (when safer legal alternatives exist) are rejected and retried.
+- Auth failures return explicit `auth_required`; the board remains at the last valid human move and status remains `O's turn`.
 
-## Checks run in this worker
+## Development-time checks executed
 
-- `node --import 'data:text/javascript,import dns from "node:dns";const o=dns.lookup.bind(dns);dns.lookup=(h,a,b)=>{if(typeof a==="function"){b=a;a={};}if(h==="localhost"){if(typeof b==="function")return b(null,"127.0.0.1",4);return;}return o(h,a,b);};const op=dns.promises.lookup.bind(dns.promises);dns.promises.lookup=async(h,...r)=>h==="localhost"?{address:"127.0.0.1",family:4}:op(h,...r);' node_modules/vitest/vitest.mjs run --cache=false tests/milestone-3-tic-tac-toe/game.spec.ts tests/integration/milestone-3-tic-tac-toe/tic-tac-toe.spec.ts`
-- Result: `2` files passed, `9` tests passed.
+- `NODE_OPTIONS="--import=data:text/javascript,import%20dns%20from'node%3Adns'%3Bconst%20o%3Ddns.lookup.bind(dns)%3Bdns.lookup%3D(h%2Ca%2Cb)%3D%3E%7Bif(typeof%20a%3D%3D%3D'function')%7Bb%3Da%3Ba%3Dundefined%7Dif(h%3D%3D%3D'localhost')%7Bif(b)%7Bb(null%2C'127.0.0.1'%2C4)%3Breturn%7Dreturn%7Dreturn%20o(h%2Ca%2Cb)%7D%3Bconst%20p%3Ddns.promises.lookup.bind(dns.promises)%3Bdns.promises.lookup%3Dasync(h%2Ca)%3D%3Eh%3D%3D%3D'localhost'%3F%7Baddress%3A'127.0.0.1'%2Cfamily%3A4%7D%3Ap(h%2Ca)%3B" ./node_modules/.bin/vitest run --cache=false tests/milestone-3-tic-tac-toe/game.spec.ts tests/integration/milestone-3-tic-tac-toe/tic-tac-toe.spec.ts`
 
-## Independent QA package requirements
+## Covered acceptance evidence by automation
 
-- Browser contract execution for all approved scenarios bound to contract hash `52bd503876655f18b9c8914f559ef62645b8e2729aed075eaf39dfaa9d7bcfe1`.
-- API evidence showing malformed output retries, illegal-move rejection, bounded retry exhaustion, and auth-protection behavior.
-- Authenticated production provenance correlation records for routed O turns (see `provenance-competitive-play.md`).
-- Observed competitive-play assessment tied to the same routed production turn records.
-- Governed release linkage between tested immutable revision and deployed production revision, with independent reviewer sign-off.
+- Engine/game baseline behavior preservation (win/draw/reset/illegal move handling).
+- Routed AI move parsing and legality enforcement.
+- Strategic unsafe-move retry for immediate-loss blunders.
+- Bounded retry behavior for malformed/illegal/provider-error outcomes.
+- Explicit auth-required blocking before paid inference.
+- Explicit failure outcome without fabricated board progress.
+
+## DUE AFTER DEPLOYMENT
+
+- Independent production-browser acceptance execution and signed review.
+- Governed release evidence linking tested immutable revision to deployed production revision.
+- Full production CI/release receipts and deployment platform provenance records.
