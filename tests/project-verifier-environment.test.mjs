@@ -8,13 +8,16 @@ import {sandboxArgs} from '../scripts/project-sandbox.mjs';
 import {createNativeWipCheckpointer} from '../scripts/benchmark/native-wip-checkpoint.mjs';
 import {projectMarker,contractHash} from '../scripts/project-context.mjs';
 
-test('diagnostic mount rejects existing source, symlinks and overlapping checkout',t=>{
+test('diagnostic mount never hides existing files, and rejects symlinks and an overlapping checkout',t=>{
  const root=mkdtempSync(join(tmpdir(),'verifier-mount-'));t.after(()=>rmSync(root,{recursive:true,force:true}));
  const repo=join(root,'candidate'),artifacts=join(root,'diagnostics');mkdirSync(repo);mkdirSync(artifacts);
  assert.throws(()=>sandboxArgs(repo,{artifacts:repo}),/outside/);
  assert.throws(()=>sandboxArgs(repo,{artifacts:root}),/outside/);
  mkdirSync(join(repo,'test-artifacts/standalone-rail'),{recursive:true});writeFileSync(join(repo,'test-artifacts/standalone-rail/source'),'preserve');
- assert.throws(()=>sandboxArgs(repo,{artifacts}),/hide candidate/);
+ // Pictures that a commit already holds there once ended every verification of a project before its first test.
+ const kept=sandboxArgs(repo,{artifacts});
+ assert.ok(!kept.includes('/app/test-artifacts/standalone-rail')&&!kept.includes(artifacts),'files of the commit stay visible: nothing is laid over them');
+ assert.ok(kept.includes('/app'),'and the candidate is verified');
  assert.equal(readFileSync(join(repo,'test-artifacts/standalone-rail/source'),'utf8'),'preserve');
  rmSync(join(repo,'test-artifacts'),{recursive:true});symlinkSync(artifacts,join(repo,'test-artifacts'));
  assert.throws(()=>sandboxArgs(repo,{artifacts}),/hide candidate/);
