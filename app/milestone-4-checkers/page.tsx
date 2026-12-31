@@ -280,6 +280,7 @@ export default function Milestone4CheckersPage() {
           <select
             id="ai-model"
             value={aiModel}
+            size={AI_MODEL_OPTIONS.length}
             onChange={(event) => setAiModel(event.target.value)}
             disabled={aiState === 'thinking'}
           >
@@ -342,7 +343,7 @@ export default function Milestone4CheckersPage() {
                 aria-label={`Cell ${squareKey}`}
                 onClick={() => handleCellClick(rowIndex, colIndex)}
               >
-                {piece === '.' ? '' : piece}
+                {piece === '.' ? '·' : piece}
               </button>
             );
           }),
