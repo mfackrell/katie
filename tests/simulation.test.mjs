@@ -76,6 +76,8 @@ test('any project can compute what a computation decides; without a game nothing
 test('a sandbox that cannot start leaves the plan to its independent review',async()=>{
  const broken=async()=>({output:'',defines:false,unavailable:true,error:'no thread'});
  assert.deepEqual(await checkedPlan(counterCheck,counter(),broken),{problems:[],unavailable:'no thread'});
+ // Nor did the first program of a writer run there, so none was saved.
+ assert.deepEqual(await checkedPlan(undefined,counter(),broken),{problems:[],unavailable:'no thread'});
 });
 
 test('the function that runs the steps carries the sandbox',()=>{

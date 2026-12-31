@@ -111,7 +111,12 @@ function verdicts(run:SimulationRun):Verdicts{
  */
 export async function checkedPlan(program:string|null|undefined,text:string,run=runSimulation):Promise<{problems:string[];record?:SimulationRecord;unavailable?:string}>{
  const plan=parseJSON(text) as Row,{scenarios,models}=scenariosOf(plan),names=[...new Set(scenarios.map(s=>s.name))];
- if(!program)return {problems:models.length?['Its scenarios were not simulated. Use run_simulation with a program that defines check(specification)']:[]};
+ if(!program){
+  if(!models.length)return {problems:[]};
+  // Its writer could not define a check where no program runs at all.
+  const probe=await run('1',null);
+  return probe.unavailable?{problems:[],unavailable:probe.error}:{problems:['Its scenarios were not simulated. Use run_simulation with a program that defines check(specification)']};
+ }
  const first=await run(program,plan,'check(specification)');
  if(first.unavailable)return {problems:[],unavailable:first.error};
  let results:Verdicts;try{results=verdicts(first);}catch(error){return {problems:['The check of the simulation failed: '+(error as Error).message]};}
