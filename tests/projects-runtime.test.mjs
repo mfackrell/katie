@@ -827,6 +827,9 @@ test('a reply in the owner\'s own words right after the question is its answer a
  const say=(message,more={})=>handleProjectChat({developerConversation:true,actorId:actor,chatId:chat,message,...more},'answer',[{role:'assistant',content:projectMessage(id,p.status,question)}],true);
  for(const message of ['Yes, implement automatic draws. The official rules support threefold repetition.','Make it automatic','Use your recommendation','Go with automatic, 40 moves','No draws at all','Whatever you recommend'])
   for(const softwareBuildIntent of [undefined,false,true]){assert.match(await say(message,{softwareBuildIntent}),/saved your answer/,message);assert.deepEqual([calls.at(-1).p_action,calls.at(-1).p_text],['answer',message]);}
+ p.detail='Which side should move first, red or blue?';
+ for(const message of ['red','Red.','The red side'])assert.match(await handleProjectChat({developerConversation:true,actorId:actor,chatId:chat,message},'answer',[{role:'assistant',content:projectMessage(id,p.status,p.detail)}],true)??'',/saved your answer/,message);
+ p.detail=question;
  const count=calls.length;
  for(const message of ['What does repetition mean?','Explain automatic draws'])await say(message);
  assert.equal(calls.slice(count).filter(c=>c.p_action==='answer').length,0);
