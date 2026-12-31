@@ -1,0 +1,356 @@
+'use client';
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import './styles.css';
+import {
+  AI_MODEL_OPTIONS,
+  DEFAULT_AI_MODEL,
+  requestAiMove,
+} from '@/lib/milestone-4-checkers/ai';
+import {
+  createInitialState,
+  legalMoves,
+  transition,
+  type GameState,
+  type Move,
+  type Position,
+} from '@/lib/milestone-4-checkers/engine';
+
+type GameMode = 'two-player' | 'vs-ai';
+
+const AI_DELAY_MS = 120;
+
+function positionKey(position: Position): string {
+  return `${position[0]},${position[1]}`;
+}
+
+function samePosition(left: Position | null, right: Position | null): boolean {
+  if (!left || !right) {
+    return left === right;
+  }
+
+  return left[0] === right[0] && left[1] === right[1];
+}
+
+function isHumanTurn(mode: GameMode, state: GameState): boolean {
+  if (state.result !== 'in_progress') {
+    return false;
+  }
+
+  if (mode === 'two-player') {
+    return true;
+  }
+
+  return state.turn === 'r';
+}
+
+function moveStarts(moves: ReadonlyArray<Move>): Set<string> {
+  const keys = new Set<string>();
+  for (const move of moves) {
+    keys.add(positionKey(move.from));
+  }
+  return keys;
+}
+
+function moveTargetsFrom(moves: ReadonlyArray<Move>, from: Position | null): Set<string> {
+  const keys = new Set<string>();
+  if (!from) {
+    return keys;
+  }
+
+  for (const move of moves) {
+    if (move.from[0] === from[0] && move.from[1] === from[1]) {
+      keys.add(positionKey(move.to));
+    }
+  }
+  return keys;
+}
+
+export default function Milestone4CheckersPage() {
+  const [mode, setMode] = useState<GameMode>('two-player');
+  const [aiModel, setAiModel] = useState<string>(DEFAULT_AI_MODEL);
+  const [state, setState] = useState<GameState>(createInitialState);
+  const [selected, setSelected] = useState<Position | null>(null);
+  const [aiState, setAiState] = useState<'idle' | 'thinking' | 'auth-required' | 'failure'>('idle');
+  const pendingAiTimeoutRef = useRef<number | null>(null);
+  const pendingAiRequestRef = useRef<AbortController | null>(null);
+
+  const clearPendingAi = () => {
+    if (pendingAiTimeoutRef.current !== null) {
+      window.clearTimeout(pendingAiTimeoutRef.current);
+      pendingAiTimeoutRef.current = null;
+    }
+
+    if (pendingAiRequestRef.current) {
+      pendingAiRequestRef.current.abort();
+      pendingAiRequestRef.current = null;
+    }
+  };
+
+  const resetGame = () => {
+    clearPendingAi();
+    setAiState('idle');
+    setSelected(null);
+    setState(createInitialState());
+  };
+
+  const switchMode = (nextMode: GameMode) => {
+    clearPendingAi();
+    setAiState('idle');
+    setSelected(null);
+    setMode(nextMode);
+    setState(createInitialState());
+  };
+
+  const availableMoves = useMemo(() => legalMoves(state), [state]);
+  const humanTurn = isHumanTurn(mode, state);
+  const movableKeys = useMemo(
+    () => (humanTurn ? moveStarts(availableMoves) : new Set<string>()),
+    [availableMoves, humanTurn],
+  );
+  const landingKeys = useMemo(
+    () => (humanTurn ? moveTargetsFrom(availableMoves, selected) : new Set<string>()),
+    [availableMoves, humanTurn, selected],
+  );
+
+  const handleCellClick = (row: number, col: number) => {
+    const clicked: Position = [row, col];
+    if (!humanTurn) {
+      return;
+    }
+
+    const clickedKey = positionKey(clicked);
+
+    if (selected) {
+      const selectedMove = availableMoves.find(
+        (move) =>
+          move.from[0] === selected[0] &&
+          move.from[1] === selected[1] &&
+          move.to[0] === clicked[0] &&
+          move.to[1] === clicked[1],
+      );
+
+      if (selectedMove) {
+        setAiState('idle');
+        setState((current) =>
+          transition(current, {
+            type: 'move',
+            from: selectedMove.from,
+            to: selectedMove.to,
+          }),
+        );
+        setSelected(null);
+        return;
+      }
+    }
+
+    if (movableKeys.has(clickedKey)) {
+      setSelected(clicked);
+      return;
+    }
+
+    if (selected && samePosition(selected, clicked)) {
+      setSelected(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!humanTurn) {
+      setSelected(null);
+      return;
+    }
+
+    if (state.forced) {
+      setSelected((current) => (samePosition(current, state.forced) ? current : [...state.forced]));
+      return;
+    }
+
+    const starts = moveStarts(availableMoves);
+    setSelected((current) => {
+      if (!current) {
+        return null;
+      }
+
+      return starts.has(positionKey(current)) ? current : null;
+    });
+  }, [availableMoves, humanTurn, state.forced]);
+
+  useEffect(() => {
+    clearPendingAi();
+
+    if (mode !== 'vs-ai') {
+      setAiState('idle');
+      return;
+    }
+
+    if (state.turn !== 'b' || state.result !== 'in_progress') {
+      if (state.turn === 'r' || state.result !== 'in_progress') {
+        setAiState('idle');
+      }
+      return;
+    }
+
+    setAiState('thinking');
+    const currentState = structuredClone(state);
+    const currentLegalMoves = legalMoves(currentState);
+
+    pendingAiTimeoutRef.current = window.setTimeout(() => {
+      const abortController = new AbortController();
+      pendingAiRequestRef.current = abortController;
+
+      requestAiMove(
+        {
+          state: currentState,
+          legalMoves: currentLegalMoves,
+          model: aiModel,
+        },
+        abortController.signal,
+      ).then((outcome) => {
+        if (abortController.signal.aborted) {
+          return;
+        }
+
+        pendingAiRequestRef.current = null;
+
+        if (outcome.outcome === 'success') {
+          setAiState('idle');
+          setState((current) => {
+            if (current.turn !== 'b' || current.result !== 'in_progress') {
+              return current;
+            }
+
+            return transition(current, {
+              type: 'move',
+              from: outcome.move.from,
+              to: outcome.move.to,
+            });
+          });
+          return;
+        }
+
+        if (outcome.outcome === 'auth_required') {
+          setAiState('auth-required');
+          return;
+        }
+
+        setAiState('failure');
+      });
+
+      pendingAiTimeoutRef.current = null;
+    }, AI_DELAY_MS);
+
+    return () => {
+      clearPendingAi();
+    };
+  }, [aiModel, mode, state]);
+
+  return (
+    <main className="checkers-page">
+      <h1>Checkers</h1>
+
+      <div className="checkers-mode-controls" role="group" aria-label="Game mode">
+        <button
+          id="mode-two-player"
+          type="button"
+          className={mode === 'two-player' ? 'active' : ''}
+          onClick={() => switchMode('two-player')}
+          aria-pressed={mode === 'two-player'}
+        >
+          Two Player
+        </button>
+        <button
+          id="mode-vs-ai"
+          type="button"
+          className={mode === 'vs-ai' ? 'active' : ''}
+          onClick={() => switchMode('vs-ai')}
+          aria-pressed={mode === 'vs-ai'}
+        >
+          Vs AI
+        </button>
+      </div>
+
+      <p id="status" aria-live="polite">
+        {state.status}
+      </p>
+
+      {mode === 'vs-ai' && (
+        <div className="checkers-ai-model-row">
+          <label htmlFor="ai-model">AI model</label>
+          <select
+            id="ai-model"
+            value={aiModel}
+            onChange={(event) => setAiModel(event.target.value)}
+            disabled={aiState === 'thinking'}
+          >
+            {AI_MODEL_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {mode === 'vs-ai' && aiState === 'thinking' && (
+        <p className="checkers-ai-thinking" data-testid="checkers-ai-pending" role="status">
+          Katie is choosing Black...
+        </p>
+      )}
+
+      {mode === 'vs-ai' && aiState === 'auth-required' && (
+        <p className="checkers-ai-notice" data-testid="checkers-ai-auth-required" role="status">
+          Sign in to use the AI opponent.
+        </p>
+      )}
+
+      {mode === 'vs-ai' && aiState === 'failure' && (
+        <p className="checkers-ai-notice" data-testid="checkers-ai-failure" role="status">
+          AI move failed. Try again or start a new game.
+        </p>
+      )}
+
+      <div id="checkers-board" role="grid" aria-label="Checkers board">
+        {state.rows.map((row, rowIndex) =>
+          row.split('').map((piece, colIndex) => {
+            const squareKey = `${rowIndex},${colIndex}`;
+            const darkSquare = (rowIndex + colIndex) % 2 === 1;
+            const canMove = humanTurn && movableKeys.has(squareKey);
+            const canLand = humanTurn && landingKeys.has(squareKey);
+            const selectedSquare = selected ? selected[0] === rowIndex && selected[1] === colIndex : false;
+
+            const classes = [
+              'checker-cell',
+              darkSquare ? 'dark' : 'light',
+              piece !== '.' ? 'occupied' : 'empty',
+              selectedSquare ? 'selected' : '',
+              canMove ? 'can-move' : '',
+              canLand ? 'can-land' : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+
+            return (
+              <button
+                key={squareKey}
+                type="button"
+                className={classes}
+                data-cell={squareKey}
+                data-piece={piece !== '.' ? piece : undefined}
+                data-can-move={canMove ? 'true' : undefined}
+                data-can-land={canLand ? 'true' : undefined}
+                aria-label={`Cell ${squareKey}`}
+                onClick={() => handleCellClick(rowIndex, colIndex)}
+              >
+                {piece === '.' ? '' : piece}
+              </button>
+            );
+          }),
+        )}
+      </div>
+
+      <button id="new-game" type="button" onClick={resetGame}>
+        New Game
+      </button>
+    </main>
+  );
+}
