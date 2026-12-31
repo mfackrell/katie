@@ -24,6 +24,7 @@ import { rpc,readMission } from './store';
 import {orderRequest,ORDER_RULE,type OrderMaterial} from './ordered-work';
 import {planLineage,ownerQuestion,planValidation,isPlanVersion,previousVersion,rejectedVersion,fittedPlanRequest,IDENTICAL_PLAN} from './plan-revision';
 import {applySpecificationEdits,currentSpecification,SPECIFICATION_EDIT_INSTRUCTION} from './specification-edits';
+import {checkedPlan,simulationEvidence,SIMULATION_RULE,type SimulationRecord} from './simulation';
 import {encodeOperationalEvidence} from './operational-evidence';
 import {encodeDevelopmentPackageEvidence,gameFailedChecks,gameRevisionRequest} from './development-package-evidence';
 import {applyMissionRevisionPatch,recoverMissionRevisionPatch,recoverMissionRevisionPrefix} from './revision-patch';
@@ -51,6 +52,7 @@ export function deliveryReviewPhase(kind:unknown){
 }
 
 const BASE=WORKER_BASE;
+const simulationInput=(text:unknown)=>{try{return parseJSON(String(text));}catch{return undefined;}};
 // The excerpts, the record around them and the CI history of an ordered repository review, beside its order.
 const INSPECTION_ROOM=30000;
 type Child={key:string;role:string;agent_id:string;instruction:string;dependencies:string[];payload?:Record<string,unknown>};
@@ -152,6 +154,9 @@ export async function executeClaim(claim:Claim,model=missionModel){
   if(!validation){capacity=await draftCapacity(lineage.previous,validateProjectPlan(parseJSON(lineage.previous)));if(capacity&&!capacity.fits)validation=startCapacityFeedback(capacity);}
   job.result=validation?{...rest,rejectedSpecification:lineage.previous,specificationValidationFeedback:[rest.specificationValidationFeedback,validation].filter(Boolean).join('\n'),...(capacity?{startCapacity:capacity}:{})}:rest;
  }
+ // The program its writer last checked the scenarios with. It is saved beside the plan and is never a part of it.
+ const programIn=(result:unknown)=>{const program=((result as Record<string,unknown>|null|undefined)?.simulation as {program?:unknown}|undefined)?.program;return typeof program==='string'?program:undefined;};
+ const savedProgram=programIn(job.result)??programIn(job.role==='revise'?completed.find(j=>j.job_key==='compose')?.result:undefined)??lineage?.simulationProgram;
  const recoveredReviews=lineage?.reviews??(mission.project_evidence as {specificationRecovery?:{priorReviews?:Array<Record<string,unknown>>}}|null)?.specificationRecovery?.priorReviews??[];
  const priorReviews=completed.filter(j=>j.role==='review').map(j=>({recovered:false,key:j.job_key,verdict:j.result?.verdict,findings:j.result?.findings??j.result?.summary,checks:j.result?.checks,clarification:j.result?.clarification})).concat(recoveredReviews.map(r=>({recovered:true,key:String(r.sourceJobId),verdict:r.verdict,findings:r.findings??r.summary,...(r.findings&&r.summary?{summary:r.summary}:{}),checks:r.failedChecks,clarification:r.clarification})));
  const revisionFindings=priorReviews.map(({checks,...rest})=>({...rest,checkCount:Array.isArray(checks)?checks.length:0,
@@ -159,7 +164,8 @@ export async function executeClaim(claim:Claim,model=missionModel){
  const candidateEvidence=(result:Record<string,unknown>|null|undefined)=>{
   if(mission.project_kind!=='specification'||(mission.project_evidence as {projectProfile?:string}|null)?.projectProfile!=='game'||typeof result?.text!=='string'){
    if(!result)return result;
-   const evidence={...result};delete evidence.routingReason;delete evidence.attemptedModels;delete evidence.composerNotes;delete evidence.revisionPatch;delete evidence.specificationEdits;delete evidence.recoveredPatch;
+   const evidence={...result};delete evidence.routingReason;delete evidence.attemptedModels;delete evidence.composerNotes;delete evidence.revisionPatch;delete evidence.specificationEdits;delete evidence.recoveredPatch;delete evidence.simulationProgram;
+   if(evidence.simulation)evidence.simulation=simulationEvidence(evidence.simulation);
    return evidence; // Transport diagnostics remain saved; all substantive evidence stays verbatim.
   }
   return specificationCandidateEvidence(result);
@@ -180,6 +186,8 @@ export async function executeClaim(claim:Claim,model=missionModel){
  // A draft of this assignment that only the validation returned needs no other look at the source: its problems are in the text itself.
  const validationOnly=ownDraft&&!priorReviews.length;
  const rejectedDraft=repair(),rejectedText=lineage&&!rejectedDraft&&typeof job.result?.rejectedSpecification==='string'?rejectedVersion(job.result.rejectedSpecification,gamePlan,statementsOf(mission.project_evidence)):undefined;
+ // The writer of a covered project's plan computes its scenarios (simulation.ts). Any other plan keeps its limited calls.
+ const simulated=Boolean(lineage)&&!specificationV2&&['compose','revise'].includes(job.role);
  const coverageRepair=rejectedDraft?.specification&&typeof job.result?.rejectedSpecification==='string'?gameCoverageRepair(projectPlanSchema.parse(parseJSON(job.result.rejectedSpecification))):null;
  const originalPatchBase=completed.find(j=>j.job_key==='compose')?.result?.text;
  let patchContinuation:ReturnType<typeof recoverMissionRevisionPrefix>|undefined;
@@ -201,7 +209,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
   const current=currentSpecification(base,gamePlan,statementsOf(mission.project_evidence)),limit=missionInputLimit(claim);
   const request={objective:mission.objective,projectPhase:mission.project_kind,projectEvidence:phaseEvidence(),assignment:job.instruction,currentSpecification:current,
    specificationEditProblem:job.result?.specificationEditProblem,lastAttempt:ownDraft?undefined:lineage?.lastAttempt,startCapacity:draftSizes(),
-   validationFeedback:current.validationProblems.length?undefined:job.result?.specificationValidationFeedback,priorReviewFindings:revisionFindings.length?revisionFindings:undefined};
+   validationFeedback:current.validationProblems.length?undefined:job.result?.specificationValidationFeedback,priorReviewFindings:revisionFindings.length?revisionFindings:undefined,savedSimulation:savedProgram};
   const encoded=(value:typeof request)=>JSON.stringify(encodeOperationalEvidence(value)),source=validationOnly?undefined:reading;
   const fitted=fittedPlanRequest(request,(value,reserved)=>encoded(value).length+reserved<=limit,source?readingRoom:0);
   const text=requestWithReading(source,limit,part=>encoded(part?{...fitted,projectEvidence:evidenceWith(fitted.projectEvidence,part)}:fitted));
@@ -215,7 +223,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
    previousPlan:job.role==='compose'&&lineage?.previous&&!rejectedDraft&&!rejectedText?previousVersion(lineage.previous,lineage.lastAttempt):undefined,
    assignment:gameDelivery&&job.role==='revise'?gameRevisionRequest(job.instruction,revisionFindings):job.instruction,
    ...(savedResearchDraft?{savedResearchComposition:{text:savedResearchDraft.deliverable,sourceSha256:savedResearchDraft.sourceSha256,measuredWords:savedResearchMeasure?.wordCount,wordLimit:savedResearchMeasure?.wordLimit,instruction:'This was generated and billed previously. Do not redo research. Preserve factual statements and references, correct the prior JSON format, reduce length if needed, and submit the complete deliverable for normal independent review.'}}:{}),
-   deliverableLengthFeedback:job.result?.deliverableLengthFeedback,rejectedDeliverable:job.result?.rejectedDeliverable,revisionPatchFeedback:job.result?.revisionPatchFeedback,sourceDigestContractFeedback:job.result?.sourceDigestContractFeedback,specificationValidationFeedback:job.result?.specificationValidationFeedback,startCapacity:draftSizes(),priorReviewFindings:job.role==='revise'||job.role==='compose'&&lineage?.reviews.length?revisionFindings:undefined,evidence:completed.filter(j=>j.role!=='plan'&&j.role!=='review'&&(job.role!=='work'||job.dependencies.includes(j.job_key))).map(j=>({key:j.job_key,instruction:j.instruction,result:candidateEvidence(j.result)}))};
+   deliverableLengthFeedback:job.result?.deliverableLengthFeedback,rejectedDeliverable:job.result?.rejectedDeliverable,revisionPatchFeedback:job.result?.revisionPatchFeedback,sourceDigestContractFeedback:job.result?.sourceDigestContractFeedback,specificationValidationFeedback:job.result?.specificationValidationFeedback,startCapacity:draftSizes(),priorReviewFindings:job.role==='revise'||job.role==='compose'&&lineage?.reviews.length?revisionFindings:undefined,savedSimulation:simulated?savedProgram:undefined,evidence:completed.filter(j=>j.role!=='plan'&&j.role!=='review'&&(job.role!=='work'||job.dependencies.includes(j.job_key))).map(j=>({key:j.job_key,instruction:j.instruction,result:candidateEvidence(j.result)}))};
   const encoded=(value:typeof request)=>JSON.stringify(encodeOperationalEvidence(encodeDevelopmentPackageEvidence(value,mission.project_kind,composedInputLimit(claim))));
   const fitted=lineage?fittedPlanRequest(request,(value,reserved)=>encoded(value).length+reserved<=missionInputLimit(claim),readingRoom):request;
   const data=part?{...fitted,projectEvidence:evidenceWith(fitted.projectEvidence,part)}:fitted;
@@ -272,7 +280,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
  if(job.role==='compose'&&mission.project_kind==='specification'&&job.result?.savedCompositionReturned!==true){
    const checkpoint=(mission.project_evidence as {savedSpecificationCheckpoint?:{text?:string;status?:string;sourceMissionId?:string;sourceJobId?:string;fullSpecificationHash?:string}}|null)?.savedSpecificationCheckpoint;
    if(checkpoint?.status==='unreviewed'){
-     let candidate;
+     let candidate,simulation:unknown;
      try{
        let text=checkpoint.text;
        if(typeof text!=='string'){
@@ -280,7 +288,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
          const prior=await readMission(checkpoint.sourceMissionId);
          const source=prior.jobs.find(j=>j.id===checkpoint.sourceJobId&&j.status==='completed'&&['compose','revise'].includes(j.role));
          if(prior.mission.project_id!==mission.project_id||prior.mission.project_kind!=='specification'||typeof source?.result?.text!=='string')throw Error('Checkpoint source does not belong to this project');
-         text=source.result.text;
+         text=source.result.text;simulation=source.result.simulation;
        }
        candidate=requireDefinition(validateProjectPlan(parseJSON(text)),statementsOf(mission.project_evidence));
        if((mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game'&&!candidate.game)throw Error('Game checkpoint is missing its game contract');
@@ -288,7 +296,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
      }catch(error){throw new MissionModelFailure('Saved specification checkpoint no longer validates; regeneration is not authorized.',{checkpointInvalid:true,sourceCheckpoint:checkpoint,validation:error instanceof Error?error.message:String(error)});}
      const text=JSON.stringify(candidate),capacity=await draftCapacity(text,candidate);
      if(capacity&&!capacity.fits)throw oversizedDraft(text,capacity,{savedCompositionReturned:true});
-     await commit({text,sources:[],calculations:[],recovery:{kind:'saved_composition_checkpoint',freshReviewRequired:true}});
+     await commit({text,sources:[],calculations:[],...(simulation?{simulation}:{}),recovery:{kind:'saved_composition_checkpoint',freshReviewRequired:true}});
      return;
    }
  }
@@ -301,10 +309,13 @@ export async function executeClaim(claim:Claim,model=missionModel){
   // A text that a review refused, and a revision that still equals the reviewed draft, answer none of its findings.
   let unrevised=plan!==undefined&&Boolean(lineage?.refused.has(digest(plan)));
   if(!unrevised)try{unrevised=job.role==='revise'&&plan!==undefined&&digest(plan)===digest(parseJSON(String(priorSpecification)));}catch{/* The reviewed draft was no plan. */}
+  // It is simulated like every other version, with the last program of its writer.
+  const checked=plan&&!unrevised&&simulated?await checkedPlan(savedProgram,draft):undefined;
+  if(checked?.problems.length){unrevised=true;job.result={...job.result,specificationValidationFeedback:checked.problems.join('\n')};}
   if(plan&&!unrevised){
    const capacity=await draftCapacity(draft,plan);
    // This text answers no request of its own, so no provider receipt can size its review: its lead commissions that itself.
-   if(!capacity||capacity.fits){await commit({text:acceptedDraft(draft,plan).text,sources:[],calculations:[],recovery:{kind:'revalidated_saved_specification',previousFailure:job.result.specificationValidationFeedback}});return;}
+   if(!capacity||capacity.fits){await commit({text:acceptedDraft(draft,plan).text,sources:[],calculations:[],...(checked?.record?{simulation:checked.record}:{}),recovery:{kind:'revalidated_saved_specification',previousFailure:job.result.specificationValidationFeedback}});return;}
    // A draft without findings was saved while its size was unknown. It counts as one of the bounded drafts now.
    if(typeof job.result.specificationValidationFeedback!=='string')throw oversizedDraft(draft,capacity);
    // Otherwise its writer gets it back with the numbers of now for one more draft.
@@ -493,14 +504,16 @@ export async function executeClaim(claim:Claim,model=missionModel){
   ]);return;
  }
  const capability=job.payload.capability;
- const tools=job.role==='work'&&capability==='research'?'research':job.role==='work'&&capability==='analysis'?'calculate':'none';
+ const tools=simulated?'simulate':job.role==='work'&&capability==='research'?'research':job.role==='work'&&capability==='analysis'?'calculate':'none';
  const retainedRequest=specificationFollowupStage(mission,saved.jobs,job.id)?.request??retainedSpecificationRepairRequest(claim,saved.jobs);
  const correction=correctionBase&&!retainedRequest?correctionRequest(correctionBase):null;
  const retainedRepairRequest=retainedRequest??(correction?{...correction,instruction:persona+'\n'+SPECIFICATION_EDIT_INSTRUCTION}:null);
  // The application applies the edits to exactly the version that the request shows.
  const editedBase=correctionBase&&retainedRepairRequest&&'edits' in retainedRepairRequest&&retainedRepairRequest.edits?correctionBase:undefined;
  if(editedBase)job.payload={...job.payload,specificationEdits:true};
- const result=await model(claim,retainedRepairRequest?.instruction??(persona+(specificationV2?specificationPatchBase?'\nTARGETED SPECIFICATION REPAIR: Return only JSON {edits:[{before,after}],composerNotes:""}. The server applies these exact edits to the supplied base. Do not return a complete specification.':COMPACT_GAME_INSTRUCTION:'')+(patchContinuation?'\nSTREAM RECOVERY: The supplied candidate already incorporates every fully returned edit from the prior actual response. Only a small measured word excess remains. Return at most TWO tiny edits touching no more than '+remainingPatchCharacters()+' original candidate characters. Do not rewrite paragraphs or repeat completed work. Keep composerNotes empty.':'')+'\n'+(specificationPatchBase?'Return only the bounded exact edits to the supplied specification candidate; no full regeneration.':targetedPatch?'Return only exact before/after edits for the compose candidate in the supplied evidence, resolving the latest independent factual findings. Use measuredLength and any deliverableLengthFeedback to keep the whole result below its word limit with headroom. Preserve prior factual corrections when retrying rejected edits against the original base. Preserve all other content verbatim; the server will apply your edits and send the complete artifact for independent review.':finalWork?FINAL_DELIVERABLE_INSTRUCTION:'Return only the assigned evidence or analysis, with explicit sources, calculations, and findings, in at most 600 words unless this assignment explicitly requires more.')),retainedRepairRequest?.input??requestWithReading(reading,missionInputLimit(claim),context),tools);
+ const result=await model(claim,(simulated?(written:string)=>written+SIMULATION_RULE:(written:string)=>written)(retainedRepairRequest?.instruction??(persona+(specificationV2?specificationPatchBase?'\nTARGETED SPECIFICATION REPAIR: Return only JSON {edits:[{before,after}],composerNotes:""}. The server applies these exact edits to the supplied base. Do not return a complete specification.':COMPACT_GAME_INSTRUCTION:'')+(patchContinuation?'\nSTREAM RECOVERY: The supplied candidate already incorporates every fully returned edit from the prior actual response. Only a small measured word excess remains. Return at most TWO tiny edits touching no more than '+remainingPatchCharacters()+' original candidate characters. Do not rewrite paragraphs or repeat completed work. Keep composerNotes empty.':'')+'\n'+(specificationPatchBase?'Return only the bounded exact edits to the supplied specification candidate; no full regeneration.':targetedPatch?'Return only exact before/after edits for the compose candidate in the supplied evidence, resolving the latest independent factual findings. Use measuredLength and any deliverableLengthFeedback to keep the whole result below its word limit with headroom. Preserve prior factual corrections when retrying rejected edits against the original base. Preserve all other content verbatim; the server will apply your edits and send the complete artifact for independent review.':finalWork?FINAL_DELIVERABLE_INSTRUCTION:'Return only the assigned evidence or analysis, with explicit sources, calculations, and findings, in at most 600 words unless this assignment explicitly requires more.'))),retainedRepairRequest?.input??requestWithReading(reading,missionInputLimit(claim),context),tools,
+  undefined,simulated?simulationInput(editedBase??(isPlanVersion(job.result?.rejectedSpecification)?job.result?.rejectedSpecification:undefined)):undefined);
+ const program=simulated?result.simulationProgram??savedProgram:undefined;delete result.simulationProgram;
  if(targetedPatch){
   const base=patchBase();
   if(typeof base!=='string'||mission.project_id)throw Error('Targeted revision requires a saved ordinary mission candidate');
@@ -511,12 +524,18 @@ export async function executeClaim(claim:Claim,model=missionModel){
  }
  if(typeof job.payload.executiveSourceGroup==='number'&&result.text.length>2200)throw new MissionModelFailure('Source digest exceeds its 2,200 character contract',{sourceDigestContractFeedback:'Return the assigned evidence digest within 2,200 characters, retaining material source IDs, findings and contradictions.'});
  if(finalWork&&mission.project_kind==='specification'){
-  const rawResponse=result.text;let candidate=rawResponse,validation:string|null=null,validated:ProjectPlan|undefined,patchFailed=false,editProblem:string|undefined,edited:ReturnType<typeof applySpecificationEdits>|undefined,appliedPatch:ReturnType<typeof applyMissionRevisionPatch>|undefined;
+  const rawResponse=result.text;let candidate=rawResponse,simulation:SimulationRecord|undefined,validation:string|null=null,validated:ProjectPlan|undefined,patchFailed=false,editProblem:string|undefined,edited:ReturnType<typeof applySpecificationEdits>|undefined,appliedPatch:ReturnType<typeof applyMissionRevisionPatch>|undefined;
   try{
    if(specificationPatchBase){try{appliedPatch=applyMissionRevisionPatch(specificationPatchBase,specificationTextHash(specificationPatchBase),rawResponse);candidate=appliedPatch.text;}catch(error){patchFailed=true;candidate=specificationPatchBase;throw error;}}
    if(editedBase)try{edited=applySpecificationEdits(editedBase,rawResponse);candidate=edited.text;}catch(error){candidate=editedBase;editProblem=error instanceof Error?piece(error.message,0,2000):'Invalid edits';throw error;}
    validated=validatedDraft(candidate);
    if(lineage?.stillRefused.has(digest(validated)))throw Error(IDENTICAL_PLAN);
+   if(simulated){
+    const checked=await checkedPlan(program,JSON.stringify(validated));simulation=checked.record;
+    // Without the sandbox the independent review is what it was before: the only check of the scenarios.
+    if(checked.unavailable)console.error('[Missions] The plan goes to its review without a simulation',{jobId:job.id,error:checked.unavailable});
+    if(checked.problems.length)validation=piece(checked.problems.join('\n'),0,4000);
+   }
   }catch(error){validation=error&&typeof error==='object'&&'message' in error&&typeof error.message==='string'?piece(error.message,0,2000):'Invalid JSON';
    // A covered project's writer gets every problem at once, each with its field.
    if(lineage&&!editProblem&&!validated)try{validation=piece(planProblems(parseJSON(candidate),gamePlan,statementsOf(mission.project_evidence)).join('\n'),0,4000)||validation;}catch{/* The answer is no JSON, as the message says. */}
@@ -533,12 +552,13 @@ export async function executeClaim(claim:Claim,model=missionModel){
    const {text:answer,...receipt}=result;void answer;
    await commit({...receipt,rejectedSpecification:candidate,specificationValidationFeedback:validation,specificationCharacters:candidate.length,clarification:question,detail:question.question},[],'completed','blocked');return;
   }
-  if(validation)throw new MissionModelFailure((gamePlan?'Invalid game specification: ':'Invalid project specification: ')+piece(validation,0,600),{specificationValidationFeedback:patchFailed?job.result?.specificationValidationFeedback:validation,...(patchFailed?{specificationPatchFeedback:validation}:{}),...(editProblem?{specificationValidationFeedback:typeof job.result?.specificationValidationFeedback==='string'?job.result.specificationValidationFeedback:'The corrections could not be applied, so the specification is unchanged.',specificationEditProblem:editProblem}:{}),rejectedSpecification:candidate,specificationCharacters:candidate.length});
+  if(validation)throw new MissionModelFailure((gamePlan?'Invalid game specification: ':'Invalid project specification: ')+piece(validation,0,600),{specificationValidationFeedback:patchFailed?job.result?.specificationValidationFeedback:validation,...(patchFailed?{specificationPatchFeedback:validation}:{}),...(program?{simulation:{program}}:{}),...(editProblem?{specificationValidationFeedback:typeof job.result?.specificationValidationFeedback==='string'?job.result.specificationValidationFeedback:'The corrections could not be applied, so the specification is unchanged.',specificationEditProblem:editProblem}:{}),rejectedSpecification:candidate,specificationCharacters:candidate.length});
   const capacity=await draftCapacity(candidate,validated!);
-  if(capacity&&!capacity.fits)throw oversizedDraft(candidate,capacity);
+  if(capacity&&!capacity.fits)throw oversizedDraft(candidate,capacity,program?{simulation:{program}}:{});
   Object.assign(result,acceptedDraft(candidate,validated!));
   if(appliedPatch)result.revisionPatch=appliedPatch.revisionPatch;
   if(edited)result.specificationEdits=edited.specificationEdits;
+  if(simulation)Object.assign(result,{simulation});
  }
  await commit(result);
 }
@@ -646,7 +666,7 @@ export async function runMissionBatch(model=missionModel,progressed?:()=>Promise
    const sameDraft=partial.rejectedSpecification===undefined||partial.rejectedSpecification===claim.job.result?.rejectedSpecification;
    // The answer itself was wrong, not the way to it: its correction starts at once. Everything else is tried again after a while.
    const correction=status==='queued'&&!transientProvider&&!transientTransport&&(invalidSpecification||invalidContract||recoverableEdits||truncatedGameSpecification);
-   const saved:Record<string,unknown>={...(correction?{correctAtOnce:true}:{}),...(sameDraft&&claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?Object.fromEntries(Object.entries(claim.job.result??{}).filter(([key])=>status==='waiting_external'||['rejectedSpecification','specificationValidationFeedback','specificationCharacters','startCapacity'].includes(key))):{}),...(claim.job.role==='review'&&claim.job.result?.sourceChecks?{sourceChecks:claim.job.result.sourceChecks}:{}),...(claim.job.result?.savedCompositionReturned===true?{savedCompositionReturned:true}:{}),...partial,...(checkpointFailed?{checkpointFailed:true,specificationCheckpointError:specificationCheckpointError??'Provider response archival failed before settlement'}:{})};
+   const saved:Record<string,unknown>={...(correction?{correctAtOnce:true}:{}),...(sameDraft&&claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?Object.fromEntries(Object.entries(claim.job.result??{}).filter(([key])=>status==='waiting_external'||['rejectedSpecification','specificationValidationFeedback','specificationCharacters','startCapacity','simulation'].includes(key))):{}),...(claim.job.role==='review'&&claim.job.result?.sourceChecks?{sourceChecks:claim.job.result.sourceChecks}:{}),...(claim.job.result?.savedCompositionReturned===true?{savedCompositionReturned:true}:{}),...partial,...(checkpointFailed?{checkpointFailed:true,specificationCheckpointError:specificationCheckpointError??'Provider response archival failed before settlement'}:{})};
    // The last saved draft lacks only room. The stop names that first, with its numbers, and another cause after them. The
    // next version of a covered project's plan starts from that draft, whichever of the two ended this attempt.
    const capacity=status==='failed'?saved.startCapacity as StartCapacity|undefined:undefined,stopped=capacity!==undefined&&!capacity.fits;

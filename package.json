@@ -61,7 +61,9 @@
     "docx": "9.15.1",
     "docx-preview": "0.4.1",
     "jszip": "3.10.1",
-    "pdfjs-dist": "5.4.624"
+    "pdfjs-dist": "5.4.624",
+    "quickjs-emscripten-core": "0.32.0",
+    "@jitl/quickjs-singlefile-cjs-release-sync": "0.32.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.1",

@@ -34,7 +34,7 @@ function nativeRequest(provider:string,request:BoundedRequest){
   }
   body={model:request.model,max_tokens:request.max_output_tokens,system:instructions,messages,
    ...((request.executionEffort||nativeReviewSchema)&&/^claude-(?:opus|sonnet|haiku|fable|mythos)-5(?:-|$)/.test(request.model)?{output_config:{...(request.executionEffort?{effort:request.executionEffort}:{}),...(nativeReviewSchema?{format:{type:'json_schema',schema:nativeReviewSchema}}:{})}}:{}),
-   ...(research?{tools:[{type:'web_search_20250305',name:'web_search',max_uses:Number.isSafeInteger(request.max_tool_calls)&&Number(request.max_tool_calls)>=1&&Number(request.max_tool_calls)<=4?Number(request.max_tool_calls):4}]}:calculator?{tools:[{name:calculator.name,description:calculator.description,input_schema:calculator.parameters}]}:{})};
+   ...(research?{tools:[{type:'web_search_20250305',name:'web_search',max_uses:Number.isSafeInteger(request.max_tool_calls)&&Number(request.max_tool_calls)>=1&&Number(request.max_tool_calls)<=4?Number(request.max_tool_calls):4}]}:calculator?{tools:[{name:calculator.name,description:calculator.description,input_schema:calculator.parameters}],...(request.tool_choice==='none'?{tool_choice:{type:'none'}}:{})}:{})};
  }else{
   if(provider!=='google')throw Error('Unsupported native provider');
   if(research)throw Error('Gemini bounded native search unavailable');
@@ -44,11 +44,11 @@ function nativeRequest(provider:string,request:BoundedRequest){
   for(const item of request.input as WireInput[]){
    if(item.nativeGoogle){contents.push(item.nativeGoogle);continue;}
    if(item.type==='function_call')continue;
-   if(item.type==='function_call_output'){const part={functionResponse:{name:'calculate',...(item.call_id?.startsWith('google-')?{}:{id:item.call_id}),response:JSON.parse(item.output??'{}')}};const last=contents.at(-1);if(last?.role==='user')last.parts.push(part);else contents.push({role:'user',parts:[part]});continue;}
+   if(item.type==='function_call_output'){const part={functionResponse:{name:calculator?.name??'calculate',...(item.call_id?.startsWith('google-')?{}:{id:item.call_id}),response:JSON.parse(item.output??'{}')}};const last=contents.at(-1);if(last?.role==='user')last.parts.push(part);else contents.push({role:'user',parts:[part]});continue;}
    if(item.role)contents.push({role:item.role==='assistant'?'model':'user',parts:[{text:String(item.content??'')}]});
   }
-  body={systemInstruction:{parts:[{text:instructions}]},contents,generationConfig:{maxOutputTokens:request.max_output_tokens,...(request.executionEffort&&/^gemini-3(?:[.-])/.test(request.model.replace(/^models\//,''))?{thinkingConfig:{thinkingLevel:request.executionEffort==='low'?'LOW':/flash/.test(request.model)?'MEDIUM':'HIGH'}}:{}),...(request.text?.format?{responseMimeType:'application/json',...(nativeReviewSchema?{responseJsonSchema:nativeReviewSchema}:{})}:{})},
-   ...(calculator?{tools:[{functionDeclarations:[{name:calculator.name,description:calculator.description,parametersJsonSchema:calculator.parameters}]}]}:{})};
+  body={systemInstruction:{parts:[{text:instructions}]},contents,generationConfig:{maxOutputTokens:request.max_output_tokens,...(request.executionEffort&&/^gemini-3(?:[.-])/.test(request.model.replace(/^models\//,''))?{thinkingConfig:{thinkingLevel:request.executionEffort==='low'?'LOW':/flash/.test(request.model)?'MEDIUM':'HIGH'}}:{}),...(request.text?.format&&calculator?.name!=='run_simulation'?{responseMimeType:'application/json',...(nativeReviewSchema?{responseJsonSchema:nativeReviewSchema}:{})}:{})},
+   ...(calculator?{...(request.tool_choice==='none'?{toolConfig:{functionCallingConfig:{mode:'NONE'}}}:{}),tools:[{functionDeclarations:[{name:calculator.name,description:calculator.description,parametersJsonSchema:calculator.parameters}]}]}:{})};
  }
  return{url,headers,body};
 }
