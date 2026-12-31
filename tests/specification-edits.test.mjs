@@ -67,6 +67,13 @@ test('entries are added, inserted and named by id, name or index',()=>{
  assert.equal(plan.definitionOfDone.live[0].signedIn,true);assert.equal(plan.game.rules.sources[0].edition,'v1');
 });
 
+test('a complete new entry set at its own id joins the list; one with another id is refused',()=>{
+ const base=saved(),before=JSON.parse(base).game.rules.rules,rule={...before[0],id:'r-new'};
+ const rules=JSON.parse(edit(base,{op:'set',path:'game.rules.rules[id=r-new]',value:rule}).text).game.rules.rules;
+ assert.deepEqual(rules,[...before,rule]);
+ assert.throws(()=>edit(base,{op:'set',path:'game.rules.rules[id=r-other]',value:rule}),/nothing stands at this path/);
+});
+
 test('a whole part is not rewritten, and one edit that cannot be applied changes nothing',()=>{
  const base=saved(),refused=(pattern,...edits)=>assert.throws(()=>edit(base,...edits),pattern);
  for(const path of ['game','game.rules','game.rules.rules','requirements','milestones','definitionOfDone','finalContract'])refused(/whole part of the specification cannot be replaced/,{op:'set',path,value:{}});

@@ -119,7 +119,7 @@ for(const profile of Object.keys(profiles))for(const role of roles){
    assert.deepEqual(done.p_result.startCapacity,capacity);
    assert.equal(done.p_result.specificationValidationFeedback,startCapacityFeedback(capacity));
    // The record is the draft and its numbers, the same before the stop and after it.
-   assert.deepEqual(Object.keys(done.p_result).filter(key=>!['detail','diagnostic'].includes(key)).sort(),SAVED,'attempt '+attempt);
+   assert.deepEqual(Object.keys(done.p_result).filter(key=>!['detail','diagnostic'].includes(key)).sort(),attempt<3?['correctAtOnce',...SAVED]:SAVED,'attempt '+attempt);
    if(attempt<3)assert.match(done.p_result.detail,/^Specification draft does not fit its start: development\.evidence 43,00\d of 30,000 characters/);
    else{assert.equal(done.p_result.detail,startCapacityDetail(capacity));assert.ok(done.p_result.detail.startsWith(START_CAPACITY_PREFIX));}
   }

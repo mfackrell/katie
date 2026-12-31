@@ -207,6 +207,7 @@ test('What a dead browser left on the server is cleared before the next one star
 });
 
 test('the writer of a plan is told the limits its live checks are measured against', () => {
+ assert.ok(DEFINITION_RULE.includes(`clickAny(selectors: 1 to ${LIMIT.selectors},`));
  assert.ok(DEFINITION_RULE.includes(`max is 1 to ${LIMIT.repeat};`));
  assert.ok(DEFINITION_RULE.includes(`At most ${LIMIT.scenarios} live checks of 170 seconds and ${LIMIT.steps} written steps each`));
 });
