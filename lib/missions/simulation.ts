@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {join} from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {canonical} from '@/lib/projects/contract';
 import {parseJSON} from './types';
@@ -17,7 +18,8 @@ export type SimulationRun={output:string;value?:string;error?:string;defines:boo
 const SANDBOX=`
 const {parentPort,workerData:job}=require('node:worker_threads');
 (async()=>{
- const {newQuickJSWASMModuleFromVariant}=require('quickjs-emscripten-core'),variant=require('@jitl/quickjs-singlefile-cjs-release-sync');
+ const load=(name,need=require)=>{const module={exports:{}};new Function('module','exports','require',require('node:fs').readFileSync(job.engine+'/'+name,'utf8'))(module,module.exports,need);return module.exports;};
+ const {newQuickJSWASMModuleFromVariant}=load('core.js',()=>load('ffi-types.js')),variant=load('engine.js');
  const engine=await newQuickJSWASMModuleFromVariant(variant.default??variant),runtime=engine.newRuntime();
  runtime.setMemoryLimit(job.memory);runtime.setMaxStackSize(512*1024);
  const context=runtime.newContext(),answer={output:'',defines:false};
@@ -51,7 +53,7 @@ export function runSimulation(program:string,specification:unknown,call?:string,
   const timer=setTimeout(()=>finish({output:'',defines:false,error:'stopped after '+seconds+' seconds'}),(seconds+10)*1000);
   const broken=(error:unknown)=>finish({output:'',defines:false,unavailable:true,error:error instanceof Error?error.message:'the sandbox ended'});
   try{
-   worker=new Worker(SANDBOX,{eval:true,env:{},execArgv:[],workerData:{program,specification:specification??null,call,memory:SIMULATION_LIMIT.memory,seconds,output:SIMULATION_LIMIT.output},resourceLimits:{maxOldGenerationSizeMb:192}});
+   worker=new Worker(SANDBOX,{eval:true,env:{},execArgv:[],workerData:{engine:join(process.cwd(),'vendor/quickjs'),program,specification:specification??null,call,memory:SIMULATION_LIMIT.memory,seconds,output:SIMULATION_LIMIT.output},resourceLimits:{maxOldGenerationSizeMb:192}});
    worker.once('message',(run:SimulationRun)=>finish({...run,output:run.output.slice(0,SIMULATION_LIMIT.output)}));
    worker.once('error',broken);worker.once('exit',()=>broken(null));
   }catch(error){broken(error);}

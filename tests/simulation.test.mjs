@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {modules} from './helpers/load-project-modules.mjs';
 import {gameFixture,counterCheck} from './fixtures/game-project.mjs';
@@ -82,5 +83,8 @@ test('a sandbox that cannot start leaves the plan to its independent review',asy
 
 test('the function that runs the steps carries the sandbox',()=>{
  const config=readFileSync('next.config.ts','utf8'),route=config.slice(config.indexOf('"/api/internal/missions/run"')).split('\n')[0];
- for(const name of ['quickjs-emscripten-core','@jitl/quickjs-singlefile-cjs-release-sync','@jitl/quickjs-ffi-types'])assert.ok(route.includes(`./node_modules/${name}/`),name);
+ assert.ok(route.includes('./vendor/quickjs/**'));
+ // The engine is the published one, byte for byte.
+ const readme=readFileSync('vendor/quickjs/README.md','utf8');
+ for(const file of ['core.js','engine.js','ffi-types.js'])assert.ok(readme.includes(createHash('sha256').update(readFileSync('vendor/quickjs/'+file)).digest('hex')),file);
 });
