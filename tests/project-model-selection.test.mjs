@@ -81,3 +81,13 @@ test('work outside a project is routed for every call, as before',async()=>{
  const o=office({project:null});for(let i=0;i<3;i++)await o.call('compose','compose');
  assert.equal(o.routed.length,3);
 });
+
+test('the receipts of a kept choice are found behind the attempt that made it, and nowhere else',()=>{
+ const {selectionRouting}=modules()('@/lib/missions/model-selection');
+ const call=(lease,n,operation,model='openai:writer')=>({lease,created_at:`2026-01-01T00:00:0${n}Z`,model,provider_receipt:{receipt:{operation}}});
+ const first=call('a',1,'routing'),wrote=call('a',2,'execution'),again=call('b',3,'execution'),third=call('c',4,'execution'),all=[first,wrote,again,third];
+ assert.deepEqual(selectionRouting([first],wrote,all),[first]);assert.deepEqual(selectionRouting([first],third,all),[first],'also over several attempts');
+ const own=call('c',3,'routing');assert.deepEqual(selectionRouting([first,own],third,all),[own]);
+ assert.deepEqual(selectionRouting([call('z',1,'routing')],third,all),[],'a routing call that no such attempt used proves nothing');
+ assert.deepEqual(selectionRouting([first],call('c',4,'execution','grok:other'),all),[],'nor does the choice of another model');
+});
