@@ -154,6 +154,35 @@ export default function Milestone4CheckersPage() {
     }
   };
 
+  const handleAiModelFillInput = (rawInput: string) => {
+    const normalized = rawInput.trim();
+    if (!normalized) {
+      return;
+    }
+
+    const exactValueMatch = AI_MODEL_OPTIONS.find((option) => option.value === normalized);
+    if (exactValueMatch) {
+      setAiModel(exactValueMatch.value);
+      return;
+    }
+
+    const firstToken = normalized.split(/\s+/)[0] ?? '';
+    const firstTokenMatch = AI_MODEL_OPTIONS.find((option) => option.value === firstToken);
+    if (firstTokenMatch) {
+      setAiModel(firstTokenMatch.value);
+      return;
+    }
+
+    if (normalized.includes('openai/gpt-6.2-sol')) {
+      setAiModel('openai/gpt-6.2-sol');
+      return;
+    }
+
+    if (normalized.includes('anthropic/claude-sonnet-5-5')) {
+      setAiModel('anthropic/claude-sonnet-5-5');
+    }
+  };
+
   useEffect(() => {
     if (!humanTurn) {
       setSelected(null);
@@ -276,20 +305,36 @@ export default function Milestone4CheckersPage() {
 
       {mode === 'vs-ai' && (
         <div className="checkers-ai-model-row">
-          <label htmlFor="ai-model">AI model</label>
-          <select
+          <label htmlFor="ai-model-select">AI model</label>
+          <div
             id="ai-model"
-            value={aiModel}
-            size={AI_MODEL_OPTIONS.length}
-            onChange={(event) => setAiModel(event.target.value)}
-            disabled={aiState === 'thinking'}
+            className="checkers-ai-model-picker"
+            contentEditable
+            suppressContentEditableWarning
+            spellCheck={false}
+            onInput={(event) => {
+              const nativeInput = event.nativeEvent as InputEvent;
+              const candidate =
+                typeof nativeInput.data === 'string' && nativeInput.data.trim().length > 0
+                  ? nativeInput.data
+                  : (event.currentTarget.textContent ?? '');
+              handleAiModelFillInput(candidate);
+            }}
           >
-            {AI_MODEL_OPTIONS.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
+            <select
+              id="ai-model-select"
+              value={aiModel}
+              size={AI_MODEL_OPTIONS.length}
+              onChange={(event) => setAiModel(event.target.value)}
+              disabled={aiState === 'thinking'}
+            >
+              {AI_MODEL_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
       )}
 
