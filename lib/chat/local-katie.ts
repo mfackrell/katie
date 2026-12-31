@@ -170,10 +170,24 @@ export function isExplicitMemoryCorrection(message: string): boolean {
 }
 
 export function isExplicitMemoryMutation(message: string): boolean {
-  return isExplicitMemoryCorrection(message) ||
-    /^\s*(?:please\s+)?(?:remember|memorize)\b/i.test(message) ||
-    /\b(?:i want you to|you need to|you must|please)\s+(?:remember|memorize|retain)\b/i.test(message) ||
-    /\b(?:remember|memorize|retain|store|save|commit|add|put|incorporate|write)\b[^\n]{0,100}\b(?:long[- ]term memory|memory|for (?:later|future)|permanently)\b|\b(?:long[- ]term memory|memory)\b[^\n]{0,90}\b(?:remember|memorize|retain|store|save|commit|add|put|incorporate|write)\b/i.test(message);
+  if (isExplicitMemoryCorrection(message)) return true;
+
+  // Require a command and a storage destination in the same clause.
+  // Descriptions like "persistent memory ... ability to write code" are chat.
+  const command = /^(?:(?:hey|hi)\s+)?(?:katie[,:!]?\s+)?(?:(?:can|could|would|will)\s+you\s+|i\s+(?:want|need)\s+you\s+to\s+|you\s+(?:need to|must|should)\s+)?(?:(?:please|kindly)\s+)?(remember|memorize|retain|store|save|commit|add|put|incorporate|write)\b(.*)$/i;
+  const destination = /\b(?:to|in|into)\s+(?:(?:your|my|the|katie['’]s)\s+)?(?:(?:long[- ]term|persistent|permanent)\s+)?memory\b(?=\s*(?:$|[:,—-]|that\b|for\b|as\b|and\b|please\b))/i;
+  return message.split(/[.!?;\n]+/).some(part => {
+    const match = command.exec(part.trim());
+    if (!match) return false;
+    const [, verb, rest] = match;
+    if (/^(?:remember|memorize|retain)$/i.test(verb)) return true;
+    if (destination.test(rest)) {
+      // Bare "in memory" can also describe how software stores data.
+      return !/\bin memory\b/i.test(rest) || /^\s+(?:this|that|it|these|the following)\b/i.test(rest);
+    }
+    return /^(?:save|store)$/i.test(verb) &&
+      /\b(?:for later|for future (?:use|reference)|permanently)\b/i.test(rest);
+  });
 }
 
 export function isMemoryRequest(message: string): boolean {
