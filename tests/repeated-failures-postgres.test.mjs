@@ -75,6 +75,19 @@ test('a held project that goes on is at work again and carries no stale blocker;
       assert.equal(await scalar(db, 'select has_function_privilege($1,$2,$3)', [role, 'public.' + name, 'execute']), allowed, role + ' ' + name);
 });
 
+test('a round of the earlier release, which recorded no commit, is followed by one more that does', async () => {
+  const db = await whole.fresh(), ids = await covered(db), answers = [];
+  for (let turn = 0; turn < 3; turn++) {
+    await stored(db, "update public.work_projects set status='blocked',detail=$2 where id=$1", [ids.project, COORDINATION]);
+    await stored(db, "insert into public.project_events(project_id,event,data) values($1,'block','{}')", [ids.project]);
+    await stored(db, "update public.project_events set created_at=created_at-interval '2 hours' where project_id=$1", [ids.project]);
+    // The running app calls the function without a release until the new one is deployed.
+    const answer = await scalar(db, turn ? "select public.project_standing_resume_due('" + TO + "') r" : 'select public.project_standing_resume_due() r');
+    answers.push([answer.resumed.length, (answer.repeated ?? []).map(row => row.release)]);
+  }
+  assert.deepEqual(answers, [[1, []], [1, []], [0, [TO]]]);
+});
+
 test('a stop that comes back unchanged after its one round is held; a correction or the owner gives one more round', async () => {
   const db = await whole.fresh(), ids = await covered(db);
   const later = () => stored(db, "update public.project_events set created_at=created_at-interval '2 hours' where project_id=$1", [ids.project]);
@@ -108,6 +121,10 @@ test('a stop that comes back unchanged after its one round is held; a correction
   assert.equal(mine((await due(TO)).resumed), 1, 'one round on the owner\'s word');
   await failsAgain();
   assert.deepEqual(await due(TO).then(a => [mine(a.resumed), mine(a.repeated)]), [0, 1]);
+  // That a mission started is no progress: the same stop after it is still the same.
+  await stored(db, "insert into public.project_events(project_id,event,data,created_at) values($1,'child','{}',clock_timestamp())", [ids.project]);
+  await failsAgain();
+  assert.equal(mine((await due(TO)).repeated), 1);
   // Another failure gets its own round, but it does not make the first one new, and after three rounds without progress none follows.
   await failsAgain('Project coordination error: Error; something else');
   assert.equal(mine((await due(TO)).repeated), 1, 'the third round has been used');

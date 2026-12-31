@@ -184,6 +184,10 @@ test('a stop that came back unchanged gets another round only from a release tha
   assert.deepEqual(await run([]), [0, []], 'an unrelated release is no change');
   assert.deepEqual(await run(['x'], from), [0, []], 'nor is the same one');
   assert.deepEqual(await run(['x'], to, {...held, release: null}), [0, []]);
+  const calls = [], held2 = {...held, kind: 'management_evidence'}, assignment = '30000000-0000-4000-8000-000000000006';
+  const db = {rpc: async (name, args) => { calls.push(args); return {data: name === 'project_standing_resume_due' ? {resumed: [], attest: [{projectId: project, managerId: standing, assignmentId: assignment}]} : args.p_evidence.changed ? {resumed: true} : held2, error: null}; }};
+  assert.equal((await resumeStandingProjects(db, async () => ({chars: 5, inputLimit: 9}), () => {}, undefined, to, async () => ['lib/projects/store.ts'])).length, 1);
+  assert.deepEqual(calls.at(-1).p_evidence, {assignmentId: assignment, chars: 5, inputLimit: 9, release: to, changed: {from, to, files: ['lib/projects/store.ts']}}, 'measured evidence of the same size needs a correction as well');
   assert.deepEqual(await run(Error('GitHub cannot be read')), [0, []], 'an unread comparison is no change');
 });
 
@@ -271,7 +275,7 @@ test('a start that did not fit is measured by this server, and only the database
 
   // Each kind of stop has its own measurement, in any order, and one failure holds back no other project.
   const both = await run({attest: [{...asked, projectId: standing}, evidence, asked], start: async request => { if (request.projectId === standing) throw Error('timeout'); return composed; }, measure: async request => { assert.equal(request.projectId, other); return {chars: 5, inputLimit: 9}; }});
-  assert.deepEqual(both.sent.map(([, args]) => [args.p_project, Object.keys(args.p_evidence)]), [[other, ['assignmentId', 'chars', 'inputLimit']], [project, ['server', 'objective', 'evidence', 'phase', 'build']]]);
+  assert.deepEqual(both.sent.map(([, args]) => [args.p_project, Object.keys(args.p_evidence)]), [[other, ['assignmentId', 'chars', 'inputLimit', 'release']], [project, ['server', 'objective', 'evidence', 'phase', 'build']]]);
   assert.deepEqual((await run({attest: [evidence, asked], start: async () => composed})).sent.map(([, args]) => args.p_project), [project]);
 });
 

@@ -43,7 +43,7 @@ declare p public.work_projects;
 begin
  perform pg_advisory_xact_lock(hashtextextended('katie.mission.state',0));
  select * into p from public.work_projects where id=p_id and actor_id=p_actor and chat_id=p_chat for update;
- if p.id is null or p.status<>'blocked' or not coalesce(p.impediment ? 'heldFailure',false) then return null; end if;
+ if p.id is null or p.status<>'blocked' or p.deadline<=now() or not coalesce(p.impediment ? 'heldFailure',false) then return null; end if;
  insert into public.project_events(project_id,event,data) values(p.id,'resume',jsonb_build_object('recovery','held-failure','impediment',p.impediment));
  update public.work_projects set detail='One new attempt from the saved work follows. If it fails in the same way, the project stops again and says why.',updated_at=now()
   where id=p.id returning * into p;
@@ -95,27 +95,35 @@ begin
  perform pg_temp.patch(f,$o$ due:=stopped+least(interval '1 hour',$o$,$n$ -- The same stop again after a round, and nothing changed since: another round would be the same operation once more. One
  -- change of the release that runs it (attested by the server with the changed files), one word of the owner or a saved
  -- state that changed while the project stood still is good for one round.
- if rounds>=1 and not named_changed and kind not in ('start_capacity','usage_over_reservation','plan_refused') then
+ -- Evidence that has to fit its limit is measured first: another size is another condition.
+ if not named_changed and kind not in ('start_capacity','usage_over_reservation','plan_refused')
+  and (kind<>'management_evidence' or p_evidence->>'assignmentId' is not null) then
   declare last_round public.project_events; words text:=case when kind in ('management_evidence','management_retry_bound') then m.detail else p.detail end;
-   varying constant text:='[0-9a-f]{8}-[0-9a-f-]{27}|\m[0-9a-f]{7,64}\M|[0-9]+'; same boolean; saved_state text; ran text;
+   varying constant text:='[0-9a-f]{8}-[0-9a-f-]{27}|\m[0-9a-f]{7,64}\M|[0-9]+'; same boolean; saved_state text; ran text; tries integer; progress timestamptz:=since;
   begin
    -- The rounds since the last progress: whether one of them ended like this, whatever came in between, and the latest.
-   select coalesce(bool_or(regexp_replace(lower(coalesce(e.data->>case when kind in ('management_evidence','management_retry_bound') then 'missionDetail' else 'blockedDetail' end,'')),varying,'#','g')
-     =regexp_replace(lower(coalesce(words,'')),varying,'#','g')),false) into same from public.project_events e where e.project_id=p.id and e.created_at>since
+   -- That a mission started or was repeated is no progress.
+   if kind not in ('management_evidence','management_retry_bound') then
+    select coalesce(max(e.created_at),'-infinity') into progress from public.project_events e where e.project_id=p.id and e.event in ('advance','preview','browser','complete');
+   end if;
+   select count(*),coalesce(bool_or(regexp_replace(lower(coalesce(e.data->>case when kind in ('management_evidence','management_retry_bound') then 'missionDetail' else 'blockedDetail' end,'')),varying,'#','g')
+     =regexp_replace(lower(coalesce(words,'')),varying,'#','g')),false) into tries,same from public.project_events e where e.project_id=p.id and e.created_at>progress
     and (kind in ('management_evidence','management_retry_bound') and e.event='standing_management_retry' and e.data->>'managerId'=node::text
      or e.event='standing_project_retry' and e.data->>'kind'=kind);
-   select e.* into last_round from public.project_events e where e.project_id=p.id and e.created_at>since
+   select e.* into last_round from public.project_events e where e.project_id=p.id and e.created_at>progress
     and (kind in ('management_evidence','management_retry_bound') and e.event='standing_management_retry' and e.data->>'managerId'=node::text
      or e.event='standing_project_retry' and e.data->>'kind'=kind) order by e.created_at desc,e.id desc limit 1;
    saved_state:=public.project_org_management_state(p.id,public.project_org_lifecycle_mission(p.id)); ran:=last_round.data->>'release';
-   if (same or rounds>=3)
+   -- A round from before releases were recorded cannot be compared with this one: one more follows, and is recorded.
+   if (tries>=3 or same and ran is not null)
+    and (kind<>'management_evidence' or jsonb_build_array(p_evidence->'chars',p_evidence->'inputLimit')=jsonb_build_array(last_round.data#>'{evidence,chars}',last_round.data#>'{evidence,inputLimit}'))
     and (jsonb_typeof(p_evidence#>'{changed,files}') is distinct from 'array' or p_evidence#>'{changed,files}'='[]'::jsonb or ran is distinct from p_evidence#>>'{changed,from}')
     and not exists(select 1 from public.project_events e where e.project_id=p.id and e.created_at>last_round.created_at and e.event in ('resume','note','context','amend','answer','approve'))
     and (not coalesce(p.impediment ? 'heldFailure',false) or p.impediment->>'state' is not distinct from saved_state) then
-    perform public.project_hold_failure(p.id,null,'Stopped: the '||p.phase||' step failed again'||case when same then ' in the same way' else ' after '||rounds||' continuations without progress' end||': '||left(coalesce(words,p.detail),500)
-     ||E'\n\nLast progress: '||case when since>'-infinity' then 'a step was finished on '||to_char(since at time zone 'UTC','YYYY-MM-DD HH24:MI')||' UTC; ' else '' end||'all finished work is saved.'
+    perform public.project_hold_failure(p.id,null,'Stopped: the '||p.phase||' step failed again'||case when same then ' in the same way' else ' after '||tries||' continuations without progress' end||': '||left(coalesce(words,p.detail),500)
+     ||E'\n\nLast progress: '||case when progress>'-infinity' then 'a step was finished on '||to_char(progress at time zone 'UTC','YYYY-MM-DD HH24:MI')||' UTC; ' else '' end||'all finished work is saved.'
      ||E'\n\nNext: the stated cause has to be corrected. Nothing is tried again before a release or the saved project changes, or you reply "continue".',
-     jsonb_build_object('kind','blocked','step',p.phase,'impediment',coalesce(words,p.detail),'attempted',jsonb_build_array('The project was continued '||rounds||' time(s) without progress.'),
+     jsonb_build_object('kind','blocked','step',p.phase,'impediment',coalesce(words,p.detail),'attempted',jsonb_build_array('The project was continued '||tries||' time(s) without progress.'),
       'minimumAction','Correct the stated cause.','state',saved_state));
     return jsonb_build_object('held',true,'repeated',true,'kind',kind,'projectId',p.id,'managerId',node,'release',ran,
      'assignmentId',(select min(j.id::text) from public.mission_assignments j where j.mission_id=m.id),'reason','the same stop followed the last round and nothing changed');
@@ -126,10 +134,10 @@ begin
  -- Every round records the release it ran on.
  perform pg_temp.patch(f,$o$'missionDetail',m.detail,'evidence',p_evidence,'missionWindow',restored));$o$,
   $n$'missionDetail',m.detail,'evidence',p_evidence,'missionWindow',restored,
-   'release',coalesce(p_evidence#>>'{changed,to}',nullif(current_setting('katie.release',true),''))));$n$);
+   'release',coalesce(p_evidence#>>'{changed,to}',p_evidence->>'release',nullif(current_setting('katie.release',true),''))));$n$);
  perform pg_temp.patch(f,$o$'activeMissionId',p.active_mission_id,'missionWindow',restored)||case$o$,
   $n$'activeMissionId',p.active_mission_id,'missionWindow',restored,
-   'release',coalesce(p_evidence#>>'{changed,to}',nullif(current_setting('katie.release',true),'')))||case$n$);
+   'release',coalesce(p_evidence#>>'{changed,to}',p_evidence->>'release',nullif(current_setting('katie.release',true),'')))||case$n$);
  perform pg_temp.patch(f,$o$ update public.work_projects set status='running',failures=0,lease=null,lease_until=null,
   progress_signature=null$o$,$n$ update public.work_projects set status='running',failures=0,lease=null,lease_until=null,impediment=null,
   progress_signature=null$n$);

@@ -219,8 +219,10 @@ export const standsStill=(count:{same:number;fruitless:number}):boolean=>count.s
  */
 export function operationFile(failure:{kind:string;phase:string;cause:string},path:string):boolean{
  if(failure.phase==='dispatch')return true;
+ if(failure.phase==='management')return /^(lib\/(projects|missions)|supabase\/migrations)\//.test(path);
  if(/^\.github\/(workflows\/autonomous-development\.yml$|actions\/)/.test(path))return true;
- return failedBeforeTests(failure)?/^scripts\/(project-|lib\/|benchmark\/native-)/.test(path):/^(scripts|config|supabase\/migrations|lib\/(agents|projects|missions|providers))\//.test(path);
+ // A coding run takes its verifier, its host and its limits from the release; everything else comes from the project.
+ return failedBeforeTests(failure)?/^scripts\/(project-|benchmark\/native-development-host)/.test(path):/^(scripts\/(project-|benchmark\/)|config\/delivery-policy\.json$)/.test(path);
 }
 
 // Status prose only: never the status, the external record or any authority column.
@@ -255,7 +257,15 @@ export async function recordLifecycleImpediment(input:{taskId:string;projectId:s
   if(attempt>1&&!managerDecides(impediment.reason,impediment.detail,attempt)&&!endsWithDeployment(impediment.reason)&&impediment.reason!==RUN_EVIDENCE_PENDING)
    await holdProject({projectId,taskId,blocker:'The next coding run could not be prepared ('+impediment.reason+(impediment.detail?': '+brief(impediment.detail,500):'')+').',
     progress:'all finished work is saved.',attempted:['The same check failed '+attempt+' times.'],next:'Correct the stated cause. No run is started meanwhile; Katie looks again from time to time and goes on once the check passes.'});
-  else await noteTaskDetail(taskId,impedimentText(impediment.reason,impediment.detail));
+  else{
+   await noteTaskDetail(taskId,impedimentText(impediment.reason,impediment.detail));
+   // The next step is the manager's now, and only a running project reaches its manager.
+   if(managerDecides(impediment.reason,impediment.detail,attempt)){
+    const reached=await getSupabaseAdminClient().from('work_projects').eq('id',projectId).eq('status','blocked').eq('impediment->>heldFailure','true')
+     .update({status:'running',detail:impedimentText(impediment.reason,impediment.detail),updated_at:new Date().toISOString()});
+    if(reached.error)throw Error(brief(databaseMessage(reached.error),200));
+   }
+  }
   return true;
  }catch(error){
   console.error('[Delivery] Lifecycle impediment not recorded',{taskId,reason:impediment.reason,detail:impediment.detail,cause:error instanceof Error?error.message:'unknown'});

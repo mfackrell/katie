@@ -440,6 +440,8 @@ test('the parts of a failure that differ by occurrence do not make it another on
  const environment={kind:'infrastructure',phase:'verification',cause:ENVIRONMENT};
  for(const [path,own] of [['scripts/project-sandbox.mjs',true],['scripts/benchmark/native-development-host.mjs',true],['.github/workflows/autonomous-development.yml',true],['lib/chat/local-katie.ts',false],['tests/x.test.mjs',false],['docs/a.md',false]])
   assert.equal(operationFile(environment,path),own,path);
+ const coding={kind:'no_progress',phase:'repair',cause:'x'};
+ for(const [path,own] of [['scripts/benchmark/native-run-policy.mjs',true],['config/delivery-policy.json',true],['lib/projects/worker.ts',false],['supabase/migrations/1.sql',false],['scripts/ci/x.mjs',false]])assert.equal(operationFile(coding,path),own,path);
  assert.equal(operationFile({kind:'infrastructure',phase:'dispatch',cause:'lost'},'docs/a.md'),true,'a dispatch is bound to the commit');
  assert.deepEqual(repeatedFailures([]),{same:0,fruitless:0});
 });
@@ -504,7 +506,10 @@ test('an impediment is recorded with the hand-over to the manager exactly when t
    maybeSingle:async()=>({data:{status:'blocked',details:'earlier'},error:null}),
    insert(row){inserted={...row,created_at:new Date(now).toISOString()};return q;},update(row){update=row;return q;},
    then(ok){if(inserted)events.push(inserted);return Promise.resolve({data:null,error:null,update}).then(ok);}};
-  assert.ok(['project_events','agent_tasks'].includes(table));return q;}};
+  // As in lib/data/supabase/admin.ts the update is sent at once, with the filters named before it.
+  if(table==='work_projects')return {row:{},eq(column,value){this.row[column+'=']=value;return this;},update:async function(values){reached.push({...this.row,...values});return {data:null,error:null};}};
+  assert.ok(['project_events','agent_tasks','work_projects'].includes(table));return q;}};
+ const reached=[];
  const {recordLifecycleImpediment,LifecycleImpediment}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db}})('@/lib/projects/delivery-impediments');
  const real=Date.now;Date.now=()=>now;
  try{
@@ -518,6 +523,7 @@ test('an impediment is recorded with the hand-over to the manager exactly when t
   assert.deepEqual([last().attempt,last().handOver],[2,true]);
   assert.equal(await record('plan_platform_maximum_exceeded',null),true);assert.deepEqual([last().attempt,last().handOver],[1,true]);
   assert.equal(await record('release_unqualified',null),true);assert.deepEqual([last().attempt,'handOver' in last()],[1,false]);
+  assert.deepEqual(reached.map(row=>[row.status,row['id='],row['status='],row['impediment->>heldFailure=']]),[['running','project','blocked','true'],['running','project','blocked','true']],'a held project is at work again exactly when its manager decides');
  }finally{Date.now=real;}
 });
 

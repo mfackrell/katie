@@ -691,7 +691,8 @@ another commit than the claimed release, or the run stops before it receives its
   - The stop is stated by `project_hold_failure`: the project's status becomes `blocked`, its detail and its impediment
     name the blocker, the last progress and the next action, and the owner is told once per blocker. The saved work, the
     checkpoint, the plan and every limit stay as they were. No manager, planning or development session is opened for it,
-    because only running projects are taken up. When the project goes on, it says so and the impediment is removed.
+    because only running projects are taken up; when the next step is the manager's decision, the project is running again
+    for it. When the project goes on, it says so and the impediment is removed.
   - An impediment that keeps the next run from being prepared states the same from its second time on. That step only
     reads; it is looked at again after its delay (`upkeep.proposalRetrySeconds`, doubling), without a model call.
   A testing environment that failed before the candidate's tests names its cause in the stop detail: the verifier's last
@@ -1204,7 +1205,9 @@ resolve exceptions, commission the next step). When one ends without a decision:
   (`project_hold_failure`, "The same failure twice" above). The next one needs a
   changed condition: a release that changed the step (the server attests the
   changed files, `StandingChanges`), a saved project state that changed while it
-  stood still, or the owner's word. `start_capacity`, `usage_over_reservation`
+  stood still, or the owner's word. That a mission started is no progress; a
+  round without a recorded release is followed by one that records it; evidence
+  is measured first, and another size is another condition. `start_capacity`, `usage_over_reservation`
   and `plan_refused` keep their own measured conditions.
 
   | Stop | What stopped the project | What the resume does |

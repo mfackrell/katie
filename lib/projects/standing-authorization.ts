@@ -176,20 +176,20 @@ export async function resumeStandingProjects(db:StandingDb,measure?:StandingMeas
  const due=answer.data as {resumed?:unknown;attest?:unknown;repeated?:unknown}|null;
  if(!Array.isArray(due?.resumed))throw Error('Standing management retry returned no result');
  const rounds=[...due.resumed as StandingRound[]];
- for(const held of Array.isArray(due.repeated)?due.repeated as Array<Record<string,unknown>|null>:[]){
-  const from=String(held?.release),projectId=String(held?.projectId),kind=String(held?.kind);
-  if(!changes||!build||from===build||!/^[0-9a-f]{40}$/.test(from)||!UUID.test(projectId))continue;
+ // A held stop goes on once when the running release changed files of the failed step.
+ const corrected=async(held:Record<string,unknown>|null,measured:Record<string,unknown>={})=>{
+  const from=String(held?.release),projectId=String(held?.projectId);
+  if(!changes||!build||from===build||!/^[0-9a-f]{40}$/.test(from)||!UUID.test(projectId))return;
   try{
    const files=await changes(from,build);
-   if(!files.length)continue;
-   const fit=kind!=='management_evidence'?{}:measure?await measure({projectId,managerId:String(held?.managerId),assignmentId:String(held?.assignmentId)}):null;
-   if(!fit)continue;
-   const again=await db.rpc('project_standing_resume',{p_project:projectId,p_evidence:{...fit,...(kind==='management_evidence'?{assignmentId:held?.assignmentId}:{}),changed:{from,to:build,files:files.slice(0,40)}}});
+   if(!files.length)return;
+   const again=await db.rpc('project_standing_resume',{p_project:projectId,p_evidence:{...measured,changed:{from,to:build,files:files.slice(0,40)}}});
    if(again.error)throw Error(databaseMessage(again.error));
    const round=again.data as (StandingRound&{resumed?:unknown})|null;
    if(round?.resumed===true)rounds.push(round);
   }catch(error){report('Standing retry after a correction unavailable',{project:projectId,reason:reasonOf(error)});}
- }
+ };
+ for(const held of Array.isArray(due.repeated)?due.repeated as Array<Record<string,unknown>|null>:[])await corrected(held);
  if(!Array.isArray(due.attest))return rounds;
  for(const asked of due.attest as Array<Record<string,unknown>|null>){
   if(asked?.kind==='start_capacity'){
@@ -204,11 +204,12 @@ export async function resumeStandingProjects(db:StandingDb,measure?:StandingMeas
   try{fit=await measure(request);}
   catch(error){report('Standing evidence measurement does not fit',{project:request.projectId,manager:request.managerId,reason:reasonOf(error)});continue;}
   if(!Number.isSafeInteger(fit?.chars)||!Number.isSafeInteger(fit?.inputLimit)||fit.chars<1||fit.chars>fit.inputLimit)continue;
-  const started=await db.rpc('project_standing_resume',{p_project:request.projectId,
-   p_evidence:{assignmentId:request.assignmentId,chars:fit.chars,inputLimit:fit.inputLimit}});
+  const measured={assignmentId:request.assignmentId,chars:fit.chars,inputLimit:fit.inputLimit,...(build?{release:build}:{})};
+  const started=await db.rpc('project_standing_resume',{p_project:request.projectId,p_evidence:measured});
   if(started.error){report('Standing evidence retry refused',{project:request.projectId,reason:databaseMessage(started.error).slice(0,200)});continue;}
-  const round=started.data as (StandingRound&{resumed?:unknown})|null;
+  const round=started.data as (StandingRound&{resumed?:unknown;repeated?:unknown})|null;
   if(round?.resumed===true)rounds.push(round);
+  else if(round?.repeated===true)await corrected(round as unknown as Record<string,unknown>,measured);
  }
  return rounds;
 }
