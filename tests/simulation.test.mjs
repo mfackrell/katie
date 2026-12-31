@@ -49,6 +49,7 @@ test('exactly the plan that is handed over is checked, and what the check left o
  const {problems,record}=await checkedPlan(counterCheck,counter());
  assert.deepEqual(problems,[]);assert.deepEqual([record.checked,record.notChecked],[['model','browser'],['signs in']]);
  const evidence=simulationEvidence(record);assert.deepEqual([evidence.program,evidence.notChecked],[counterCheck,['signs in']]);assert.equal(simulationEvidence(undefined),undefined);
+ assert.match(evidence.note,/clickAny the first usable selector and of it the first element in the order of the page/);
  const refused=async(pattern,program,text=counter())=>{const r=await checkedPlan(program,text);assert.match(r.problems.join('\n'),pattern);assert.equal(r.record,undefined);};
  await refused(/Simulation of model: step 1: the count is 1/,counterCheck,counter(p=>{p.game.acceptance.scenarios[0].steps[0].expectedState.count=5;}));
  await refused(/were not simulated/,undefined);
@@ -64,6 +65,13 @@ test('a check that finds everything right proves nothing and is refused',async()
  // One that plays the model but never reads what the page shows is refused for the browser scenario only.
  const half=counterCheck.replace("step.action==='expectText'&&step.value!==String(state.count)",'false');
  const {problems}=await checkedPlan(half,counter());assert.match(problems.join(),/nothing about: browser\./);
+});
+
+test('a check may answer with 1 and 0; any other form is named with its entry',async()=>{
+ const numbers=counterCheck+';const own=check;check=s=>own(s).map(r=>({...r,ok:r.ok?1:0}))';
+ assert.deepEqual((await checkedPlan(numbers,counter())).record.checked,['model','browser']);
+ const words='function check(s){return [{scenario:"model",ok:1},{scenario:"browser",ok:"yes"}]}';
+ assert.match((await checkedPlan(words,counter())).problems.join(),/ok:true or false,problem\}\]; entry 2 is \{"scenario":"browser","ok":"yes"\}/);
 });
 
 test('any project can compute what a computation decides; without a game nothing has to be',async()=>{

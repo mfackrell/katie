@@ -12,11 +12,13 @@ export const dynamic='force-dynamic';
 export const maxDuration=720;
 // What a finished step has made due starts at once, in an invocation of its own that has the whole time for it, through the same
 // leases, claims and limits. Nothing depends on it: whatever it does not reach starts with the next minute of the schedule.
+// The hosting asks every visitor of this address to sign in, also this server itself, which has its pass for that.
 async function startNext(){
  const origin=process.env.VERCEL_ENV==='production'?releaseProductionOrigin(process.env):null;
  if(!origin||!process.env.CRON_SECRET)return;
+ const pass=process.env.PROJECT_PREVIEW_BYPASS_SECRET;
  try{
-  const response=await fetch(origin+'/api/internal/missions/run?next=1',{headers:{authorization:'Bearer '+process.env.CRON_SECRET},redirect:'error',cache:'no-store',signal:AbortSignal.timeout(10_000)});
+  const response=await fetch(origin+'/api/internal/missions/run?next=1',{headers:{authorization:'Bearer '+process.env.CRON_SECRET,...(pass?{'x-vercel-protection-bypass':pass}:{})},redirect:'error',cache:'no-store',signal:AbortSignal.timeout(10_000)});
   if(!response.ok)console.warn('[Missions] The next step waits for the schedule',{status:response.status});
  }catch(error){console.warn('[Missions] The next step waits for the schedule',error instanceof Error?error.name:'unknown');}
 }

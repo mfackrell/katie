@@ -103,8 +103,12 @@ type Verdicts=Array<{scenario:string;ok:boolean;problem?:string}>;
 function verdicts(run:SimulationRun):Verdicts{
  if(run.error)throw Error(run.error);
  let value:unknown;try{value=JSON.parse(run.value??'');}catch{throw Error('check(specification) must return a list');}
- if(!Array.isArray(value)||!value.every(v=>isRow(v)&&typeof v.scenario==='string'&&typeof v.ok==='boolean'))throw Error('check(specification) must return [{scenario,ok,problem}]');
- return value as Verdicts;
+ if(!Array.isArray(value))throw Error('check(specification) must return a list of {scenario,ok,problem}');
+ return value.map((v,index)=>{
+  const ok=!isRow(v)?undefined:v.ok===1?true:v.ok===0?false:v.ok;
+  if(!isRow(v)||typeof v.scenario!=='string'||typeof ok!=='boolean')throw Error(`check(specification) must return [{scenario:its id or name,ok:true or false,problem}]; entry ${index+1} is ${String(JSON.stringify(v)).slice(0,200)}`);
+  return {scenario:v.scenario,ok,...(typeof v.problem==='string'?{problem:v.problem}:{})};
+ });
 }
 /**
  * Runs the writer's check on exactly the plan it hands over. The problems go back to the writer; a plan without any goes to
@@ -143,7 +147,7 @@ export async function checkedPlan(program:string|null|undefined,text:string,run=
 }
 /** What the independent review gets of it. */
 export const simulationEvidence=(record:unknown)=>isRow(record)&&typeof record.program==='string'?{program:record.program,checked:record.checked,notChecked:record.notChecked,
- note:'The application ran this program on exactly this specification, and it found every scenario in "checked" possible and its expected results right under the rules in the program. The writer of the specification wrote the program: it is a claim about the rules, not evidence for them. Compare its rules with the sources and the requirements yourself, and look for a rule that is missing, wrong or made to fit a scenario. Scenarios in "notChecked" were not run by anything.'}:undefined;
+ note:'The application ran this program on exactly this specification, and it found every scenario in "checked" possible and its expected results right under the rules in the program. The writer of the specification wrote the program: it is a claim about the rules, not evidence for them. Compare its rules with the sources and the requirements yourself, and look for a rule that is missing, wrong or made to fit a scenario. Scenarios in "notChecked" were not run by anything. The browser checks are deterministic too: click uses its one element, and clickAny the first usable selector and of it the first element in the order of the page. A game that both sides play by such clicks has one course, not many: where the program played that course to its end under the right rules and in the order the specification gives the page, the end is reached within the written steps. Then judge the rules and the order, not whether another course could last longer.'}:undefined;
 
 export const SIMULATION_RULE=`
 SIMULATION: whatever in this specification a computation can decide is computed, not imagined: moves and states of a game, calculations, orderings, state machines, limits. The tool run_simulation runs your own deterministic JavaScript program in a sealed sandbox. print(...) shows text, and the global "specification" is the saved version, or null. There is no clock, randomness, file, network or module. Use it to work out the rules, to search for short scenarios that are possible from their real starting point, and to find the exact states and texts they expect.
