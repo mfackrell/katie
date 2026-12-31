@@ -1785,6 +1785,12 @@ Every other project keeps every rule it has.
   plan, which the project worker finds when it saves it (`plan_invalid`). Only a question that the owner alone can answer
   (an essential clarification) ends no run: it goes to the owner, nothing starts before the answer, and after it the plan is
   written from its last version with the answer.
+- **A decision of the owner is asked with the first version that needs it.** The reviewer can ask, and so can the writer of a
+  game: an open question of its plan that blocks, or that belongs to a rule it could not settle, ends that version as an
+  essential clarification (`ownerQuestion` in `lib/missions/plan-revision.ts`), without another attempt. The text, what its
+  validation found and all reviews stay saved. What the owner replies right after the question is the answer; it is saved with
+  its question, so the same question is never asked twice, and the project goes on with the specification when its research
+  was reviewed (`20270101100000_owner_answer_continues_the_plan.sql`).
 - **Where the next version starts** (`selectPlanRevision`). From the newest saved text that has the form of a plan. A valid
   text that no review has judged goes to the review as it is. Every other one goes back to its writer together with the
   reviews of the earlier versions, the newest first, and with the reason why the last answer brought no usable text. The

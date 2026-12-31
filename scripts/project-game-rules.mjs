@@ -136,7 +136,7 @@ export function validateProjectGame(game,allowedPaths,finalContract) {
   ok(preflight.contractReady,'resolve game rules and blocking unknowns before coding: '+[
     ...preflight.unresolvedRules.map(rule=>'game.rules.rules[id='+rule+'].status is "unresolved"'),
     ...preflight.pendingAmbiguities.map(unknown=>'game.rules.unknowns[id='+unknown+'] is open and blocking')].join('; ')
-    +'. Settle each one from a source it names. A rule that neither the owner nor a source requires is left out; its question may stay as an unknown that does not block. Never invent an approval of the owner');
+    +'. Settle each one from a source it names. A rule that neither the owner nor a source requires is left out; its question may stay as an unknown that does not block. A product decision that only the owner can make is an open unknown that blocks, with its plain question. Never invent an approval of the owner');
   const scenarios=game.acceptance.scenarios.filter(s=>s.kind==='browser').map(s=>({name:s.id,steps:s.steps}));
   const difference=firstDifference(structuredClone(scenarios),structuredClone(finalContract.scenarios),'finalContract.scenarios');
   ok(!difference,'final browser contract must exactly execute registered game scenarios'+(difference?': '+difference.path+' is '+difference.actual+', registered is '+difference.expected:''));

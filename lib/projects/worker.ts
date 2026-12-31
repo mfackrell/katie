@@ -162,7 +162,7 @@ async function advance(p: Project) {
             } | undefined;
             if (essential && !p.approved_hash) {
                 const question=essential.question ?? 'A concrete project decision is required before continuing.';
-                await finish('input', { detail:question, impediment:projectImpediment(p,question,['Examined the independent review and its essential missing fact.'],question) });
+                await finish('input', { detail:question, impediment:projectImpediment(p,question,['Examined the saved work and the decision it needs.'],question) });
                 return;
             }
             // Verification infrastructure failures must not spend another coding

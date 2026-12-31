@@ -563,7 +563,7 @@ test('a long plan with a long review never keeps its Director from ordering the 
 
 test('a game plan is corrected by edits alone, from the first review to the approval of the complete result by another agent',async()=>{
  const wrong=JSON.parse(gameText(1)),rule={id:'r-draw',description:'When is it a draw',category:'other',status:'unresolved',sourceIds:['brief']};
- wrong.game.rules.rules.push(rule);wrong.game.rules.unknowns.push({id:'u-draw',question:'Automatic or claimed?',status:'open',blocking:true,ruleIds:['r-draw']});
+ wrong.game.rules.rules.push(rule);
  const h=mission({profile:'game',evidence:{specificationBudget:{version:1}}}),first=await h.run('compose','compose',JSON.stringify(wrong));
  assert.match(first.error,/game\.rules\.rules\[id=r-draw\]\.status is "unresolved"/,'the writer learns which rule it is');assert.equal(h.commits.length,0,'no review sees it');
  // An edit that cannot be applied keeps the version and says why.
@@ -571,10 +571,10 @@ test('a game plan is corrected by edits alone, from the first review to the appr
  assert.equal(missed.saved.rejectedSpecification,first.saved.rejectedSpecification);assert.match(missed.saved.specificationEditProblem,/nothing stands at this path/);assert.equal(typeof missed.saved.specificationValidationFeedback,'string');
  // A complete text is no correction.
  assert.match((await h.run('compose','compose',()=>gameText(1).replace('"milestones"','"\\u006dilestones"'),{result:first.saved})).error,/Return only the edits/);
- const done=await h.run('compose','compose',JSON.stringify({edits:[{op:'remove',path:'game.rules.rules[id=r-draw]'},{op:'remove',path:'game.rules.unknowns[id=u-draw]'}]}),{result:missed.saved});
+ const done=await h.run('compose','compose',JSON.stringify({edits:[{op:'remove',path:'game.rules.rules[id=r-draw]'}]}),{result:missed.saved});
  assert.match(h.inputs.at(-1).shown.specificationEditProblem,/nothing stands at this path/);assert.match(h.inputs.at(-1).instructions,/TARGETED CORRECTIONS/);
  assert.equal(digest(JSON.parse(done.commit.p_result.text)),digest(JSON.parse(gameText(1))),'everything else is the text of before');
- assert.equal(done.commit.p_mission_status,null,'valid is not approved');assert.equal(done.commit.p_result.specificationEdits.edits.length,2);
+ assert.equal(done.commit.p_mission_status,null,'valid is not approved');assert.equal(done.commit.p_result.specificationEdits.edits.length,1);
 
  await h.run('review','review',review('revise','The summary is wrong.'),{dependencies:['compose']});
  const revision=await h.run('revise','revision',JSON.stringify({edits:[{op:'set',path:'summary',value:'A complete original counter game. Version 2.'}]}),{dependencies:['review']});
@@ -591,4 +591,31 @@ test('the agent that wrote a specification cannot review it',async()=>{
  h.m.team[1]=h.m.team[0];
  assert.match((await h.run('review','review',review('approve'),{dependencies:['compose']})).error,/The writer of a specification cannot review it/);
  assert.equal(h.commits.length,1);
+});
+
+test('a decision that only the owner can make is asked with the first version that needs it, once, and the next version starts from that text',async()=>{
+ const open=(blocking,question='Should draws be automatic, or claimed by a player?')=>{const p=JSON.parse(gameText(1));
+  p.game.rules.rules.push({id:'r-draw',description:'Draws by repetition',category:'victory',status:'unresolved',sourceIds:['brief']});
+  p.game.rules.unknowns.push({id:'u-draw',question,status:'open',blocking,ruleIds:['r-draw']});return JSON.stringify(p);};
+ // In the Checkers run the writer marked the unknown once as blocking and later as not blocking; the rule stayed unsettled in both.
+ for(const blocking of [true,false]){
+  const h=mission({profile:'game',evidence:{specificationBudget:{version:1}}}),first=await h.run('compose','compose',open(blocking));
+  assert.equal(first.error,undefined);assert.equal(h.inputs.length,1,'one version, no second one');
+  const {p_status,p_mission_status,p_children,p_result}=first.commit;
+  assert.deepEqual([p_status,p_mission_status,p_children.length],['completed','blocked',0]);
+  assert.deepEqual({...p_result.clarification},{question:'Should draws be automatic, or claimed by a player?',missingFact:'A decision that only the owner can make',essential:true});
+  assert.equal(p_result.detail,p_result.clarification.question);assert.match(p_result.specificationValidationFeedback,/r-draw/);assert.equal('text' in p_result,false,'it is no accepted plan');
+  // The answer comes back with its question: the saved text is corrected, and the same question is not asked again.
+  const next=mission({profile:'game',evidence:{specificationBudget:{version:1}},objective:OBJECTIVE+'\nQUESTION TO THE OWNER: Should draws be automatic, or claimed by a player?\nUSER CLARIFICATION: Automatic.',history:h.jobs});
+  const again=await next.run('compose','compose',JSON.stringify({edits:[{op:'set',path:'summary',value:'Unchanged rules.'}]}));
+  assert.match(next.inputs[0].instructions,/TARGETED CORRECTIONS/);assert.match(next.inputs[0].input,/USER CLARIFICATION: Automatic/);
+  assert.match(again.error,/r-draw/);assert.equal(next.commits.length,0);
+  const settled=await next.run('compose','compose',JSON.stringify({edits:[{op:'remove',path:'game.rules.rules[id=r-draw]'},{op:'remove',path:'game.rules.unknowns[id=u-draw]'}]}),{result:again.saved});
+  assert.equal(settled.commit.p_mission_status,null);assert.equal(typeof settled.commit.p_result.text,'string');
+ }
+ // Without a question there is nothing to ask, and a project that is not covered keeps its rule.
+ const silent=JSON.parse(open(true));silent.game.rules.unknowns=[];
+ assert.match((await mission({profile:'game',evidence:{specificationBudget:{version:1}}}).run('compose','compose',JSON.stringify(silent))).error,/r-draw/);
+ const other=mission({profile:'game',covered:false,evidence:{specificationBudget:{version:1}}});
+ assert.match((await other.run('compose','compose',open(true))).error,/r-draw|blocking/);assert.equal(other.commits.length,0);
 });

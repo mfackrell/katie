@@ -22,7 +22,7 @@ import {composedInputLimit,fitsMissionEnvelope,missionInputLimit,isPlanRevision}
 import {specificationCandidateEvidence} from '@/lib/projects/specification-recovery';
 import { rpc,readMission } from './store';
 import {orderRequest,ORDER_RULE,type OrderMaterial} from './ordered-work';
-import {planLineage,planValidation,isPlanVersion,previousVersion,rejectedVersion,fittedPlanRequest,IDENTICAL_PLAN} from './plan-revision';
+import {planLineage,ownerQuestion,planValidation,isPlanVersion,previousVersion,rejectedVersion,fittedPlanRequest,IDENTICAL_PLAN} from './plan-revision';
 import {applySpecificationEdits,currentSpecification,SPECIFICATION_EDIT_INSTRUCTION} from './specification-edits';
 import {encodeOperationalEvidence} from './operational-evidence';
 import {encodeDevelopmentPackageEvidence,gameFailedChecks,gameRevisionRequest} from './development-package-evidence';
@@ -525,6 +525,13 @@ export async function executeClaim(claim:Claim,model=missionModel){
    let checkpointSaved=false;
    try{checkpointSaved=await rpc<boolean>('checkpoint_mission_specification_draft',{p_id:job.id,p_lease:job.lease,p_response:rawResponse,p_validation:validation,p_candidate:candidate});}catch{/* The terminal failure commit below still preserves the response. */}
    if(!checkpointSaved)throw new MissionModelFailure('Specification draft checkpoint was not saved; no result can advance',{checkpointFailed:true,partialText:rawResponse,rejectedSpecification:candidate,specificationCharacters:candidate.length,...(validation?{specificationValidationFeedback:validation}:{})});
+  }
+  // A decision that only the owner can make is asked now. Another version would leave it just as open. The text stays saved
+  // with everything the validation found, and the next version starts from it with the answer.
+  const question=lineage&&validation&&!editProblem?ownerQuestion(candidate,mission.objective+' '+String((mission.project_evidence as {ownerClarifications?:unknown}|null)?.ownerClarifications??'')):null;
+  if(question){
+   const {text:answer,...receipt}=result;void answer;
+   await commit({...receipt,rejectedSpecification:candidate,specificationValidationFeedback:validation,specificationCharacters:candidate.length,clarification:question,detail:question.question},[],'completed','blocked');return;
   }
   if(validation)throw new MissionModelFailure((gamePlan?'Invalid game specification: ':'Invalid project specification: ')+piece(validation,0,600),{specificationValidationFeedback:patchFailed?job.result?.specificationValidationFeedback:validation,...(patchFailed?{specificationPatchFeedback:validation}:{}),...(editProblem?{specificationValidationFeedback:typeof job.result?.specificationValidationFeedback==='string'?job.result.specificationValidationFeedback:'The corrections could not be applied, so the specification is unchanged.',specificationEditProblem:editProblem}:{}),rejectedSpecification:candidate,specificationCharacters:candidate.length});
   const capacity=await draftCapacity(candidate,validated!);

@@ -50,6 +50,13 @@ export function gameProjectIntent(text:string) {
 }
 export const followupProjectIntent = (text: string) => /^(?:please\s+)?(?:build|make|create|implement|do|start)(?:\s+(?:that|it|this|the project))?[.!\s]*$/i.test(text.trim());
 const actionText = (text:string) => text.trim().replace(/^(?:actually|also|no|okay|ok)[,:]?\s+/i,'').replace(/^please\s+/i,'').replace(/^(?:can|could|would|will) (?:you|we)\s+(?:please\s+)?/i,'');
+const QUESTION_WORDS=new Set(['should','would','could','which','what','where','when','this','that','with','from','have','project','version','want','need','make','please','your','they','them','then','than','other','person','user','users','game','application']);
+/** Whether a reply that directly follows the project's question decides it. */
+export function answersQuestion(text:string,question:string){
+    if(text.includes('?')||/\b[-\w.]+\/[-\w.]+\b/.test(text)||/^(?:[a-z ]{0,30}(?:note|context|answer(?: (?:for|to) (?:the |this )?project)?)\s*:|(?:explain|tell me|show me|describe|compare|teach me|help me understand|what|why|how|status|progress)\b)/i.test(actionText(text)))return false;
+    const words=(value:string)=>(value.toLowerCase().match(/[a-z]{4,}|\d{1,4}/g)??[]).filter(w=>!QUESTION_WORDS.has(w)).map(w=>w.replace(/(?:ing|ed|es|s)$/,'')),asked=words(question);
+    return /^(?:(?:(?:use|choose|select) )?(?:the )?\d{1,4}\b|(?:yes|no|both|either|neither|ok|okay|sure|agreed|your (?:choice|recommendation)|you (?:choose|decide)|go with|as you recommend|whatever|(?:the )?(?:original|first|second|third|last|recommended)(?: (?:one|version|edition|option))?)\b)/i.test(text)||words(text).some(w=>asked.some(a=>a===w||a.length>4&&w.length>4&&(a.startsWith(w)||w.startsWith(a))));
+}
 export const projectModificationIntent = (text:string) => /^(?:add|change|amend|revise|update|include|remove|support|enable|implement|modify|edit|repair|refactor|use|make|retain|keep|preserve|ensure|require|avoid|prevent|fix|allow|stop)\b|^(?:also|actually|instead|one more thing|I (?:want|need|would like|would prefer))\b/i.test(actionText(text));
 /** Routing candidate only; the follow-up RPC enforces exact source and drained state. */
 export function isProjectFollowupSource(p: Project): boolean {
@@ -172,6 +179,15 @@ export async function handleProjectChat(input: {
         if(!tracked)throw Error('Durable tracking is required for project resumption');
         const resumed=await mutate('resume');return reply(resumed,resumed.detail??'Saved project resumption checked.');
     }
+    const latestAssistant = [...history].reverse().find(m => m.role === 'assistant');
+    // The pending question is persisted in detail and published atomically. A choice, a decision or a sentence about the
+    // question right after exactly that prompt is its answer. Anything else keeps its ordinary meaning, and an interrupted
+    // conversation needs an explicit project-answer prefix.
+    const pendingQuestion=p?.status==='awaiting_input'&&!p.approved_hash&&!!p.detail;
+    if(pendingQuestion&&!command&&meant!=='status'&&!newSoftwareProject&&latestAssistant?.content===projectMessage(p!.id,p!.status,p!.detail!)&&answersQuestion(text,p!.detail!)){
+        if(!tracked)throw Error('Durable tracking is required for a project answer');
+        return reply(await mutate('answer',{p_text:text}),'I saved your answer to the project question and will continue planning with that decision.');
+    }
     if (projectModificationIntent(text) && !command && meant !== 'status' && input.softwareBuildIntent===false) return null;
     const changesSaved = input.softwareBuildIntent===true && !!p && input.savedProjectId===p.id;
     if (p && !newSoftwareProject && isProjectFollowupSource(p) && (projectModificationIntent(text) || changesSaved) && input.softwareBuildIntent===true) {
@@ -211,7 +227,6 @@ export async function handleProjectChat(input: {
         if (/^(?:(?:what(?:'s| is)|show(?: me)?|check|give me|tell me)(?: the)?\s+)?(?:(?:my|the|this)\s+)?(?:project\s+)?(?:status|progress)(?: of (?:the |this |my )?project)?[?!.\s]*$/i.test(text) || /^how.{0,20}(?:going|progressing)[?!.\s]*$/i.test(text) || /^is (?:the project|it) (?:done|finished)[?!.\s]*$/i.test(text) || !pasted && meant === 'status')
             return reply(p, p.status === 'awaiting_approval' ? await projectRpc<string>('project_scope_proposal', {p_id:p.id}) : `${p.detail ?? p.status}\nCurrent phase: ${p.phase}. Coding jobs used: ${p.cycles}/${p.max_cycles}. I have not marked this project complete.`);
         if(inRelease&&!command&&(projectModificationIntent(text)||changesSaved)&&input.softwareBuildIntent===true)return reply(p,inRelease);
-        const latestAssistant = [...history].reverse().find(m => m.role === 'assistant');
         const explicit = /^approve(?: this| the)? project\s+([a-f0-9]{12,64})[.!\s]*$/i.exec(text);
         const bareApproval=/^(?:yes[,\s]*)?(?:approve(?: (?:this |the )?project)?|go ahead|do (?:it|that|this)|proceed)[.!\s]*$/i.test(text);
         let contextual=false;
@@ -235,17 +250,11 @@ export async function handleProjectChat(input: {
             const selected=await repository(undefined,text);
             if(selected){if(!tracked)throw Error('Durable tracking is required for repository selection');const simple=/^(?:please )?(?:(?:use|connect|target)(?: the)?(?: repository| repo)? )?([-\w.]+\/[-\w.]+)[.!\s]*$/i.exec(text);const n=await mutate('answer',{p_repository:selected,p_text:simple?.[1]??text});return reply(n,await standingDecides(n)?'I saved the connected target repository and will prepare the current scope; your standing authorization covers its approval.':'I saved the connected target repository and will prepare the current scope for approval.');}
         }
-        // The pending question is persisted in detail and published atomically.
-        // Bind short choices only to that exact most-recent prompt; an interrupted
-        // conversation needs an explicit project-answer prefix or project reference.
+        // An interrupted conversation needs an explicit project-answer prefix.
         const explicitAnswer=/^(?:answer (?:for|to) (?:the |this )?project|project answer)\s*:\s*(.+)$/is.exec(text);
-        const choice=text.replace(/[.!]+$/,'').trim().replace(/^(?:use|choose|select|I (?:prefer|choose|want))(?: the)?\s+/i,'').replace(/^the\s+/i,'');
-        const shortChoice=choice.length<=100&&(/^(?:\d{1,4}(?: version| edition)?|locally|local|online|offline|both|either|yes|no|original(?: one| version| edition)?)$/i.test(choice)||choice.length>0&&choice.split(/\s+/).every(w=>w.length>2&&p.detail?.toLowerCase().includes(w.toLowerCase())));
-        const pendingQuestion=p.status==='awaiting_input'&&!p.approved_hash&&!!p.detail;
-        const directlyBound=pendingQuestion&&latestAssistant?.content===projectMessage(p.id,p.status,p.detail!)&&shortChoice;
-        if(pendingQuestion&&(explicitAnswer||directlyBound)){
+        if(pendingQuestion&&explicitAnswer){
             if(!tracked)throw Error('Durable tracking is required for a project answer');
-            const n=await mutate('answer',{p_text:explicitAnswer?.[1]??text});return reply(n,'I saved your answer to the project question and will continue planning with that decision.');
+            const n=await mutate('answer',{p_text:explicitAnswer[1]});return reply(n,'I saved your answer to the project question and will continue planning with that decision.');
         }
         // A different non-software outcome must not amend a saved coding
         // scope merely because its wording overlaps the old objective.
