@@ -104,13 +104,25 @@ function mission({history=[],covered=true,profile=null,research='Reviewed resear
   jobs.push(job);desk={missions,commits,large};
   const model=async(claim,instructions,input)=>{
    const shown=JSON.parse(input.split('\nEvidence and candidate:\n').at(-1));inputs.push({key,instructions,input,shown});
-   return {text:typeof answer==='function'?answer(shown):answer,model:'fixture'};
+   const text=typeof answer==='function'?answer(shown):answer;
+   return {text:shown.currentSpecification&&text.includes('"milestones"')?corrections(shown.currentSpecification.specification,text):text,model:'fixture'};
   };
   try{await executeClaim({mission:m,job},model);}
   catch(error){jobs.splice(jobs.indexOf(job),1);return {error:error.message,saved:error.partial};}
   Object.assign(job,{status:'completed',result:commits.at(-1).p_result});return {commit:commits.at(-1)};
  };
  return {m,run,commits,inputs,jobs,missions};
+}
+// What a writer answers that turns the version it is shown into another one: the entries that differ, never the whole text.
+function corrections(current,target){
+ const to=specificationView(projectPlanSchema.parse(JSON.parse(target))),edits=[];
+ for(const key of ['name','summary'])if(current[key]!==to[key])edits.push({op:'set',path:key,value:to[key]});
+ for(const [list,is,be] of [['requirements',current.requirements,to.requirements],['allowedPaths',current.allowedPaths,to.allowedPaths],['milestones',current.milestones,to.milestones],
+  ...(current.finalContract.scenarios?[['finalContract.scenarios',current.finalContract.scenarios,to.finalContract.scenarios]]:[])]){
+  be.forEach((value,i)=>{if(i>=is.length)edits.push({op:'add',path:list,value});else if(canonical(is[i])!==canonical(value))edits.push({op:'set',path:`${list}[${i}]`,value});});
+  for(let i=is.length-1;i>=be.length;i--)edits.push({op:'remove',path:`${list}[${i}]`});
+ }
+ return JSON.stringify({edits});
 }
 const review=(verdict,findings='Checked.')=>JSON.stringify({verdict,findings,checks:PROJECT_ACCEPTANCE_IDS.map((id,i)=>({id,passed:verdict==='approve'||i>0,evidence:verdict==='approve'||i>0?'Checked.':findings}))});
 
@@ -119,13 +131,14 @@ test('the writer of the next mission gets the current plan and every review of t
  const h=mission({history});
  assert.ok((await h.run('compose','compose',text(5))).commit);
  const {shown,instructions}=h.inputs[0];
- assert.deepEqual(shown.previousPlan.specification,seen(text(4)));assert.match(JSON.stringify(shown.previousPlan),/contractRef stands for the identical finalContract content; return fully expanded JSON/);
- assert.match(shown.previousPlan.status,/not approved/);assert.equal(shown.previousPlan.characterLimit,20000);
+ assert.deepEqual(shown.currentSpecification.specification,seen(text(4)));assert.deepEqual(shown.currentSpecification.validationProblems,[]);
+ assert.match(shown.currentSpecification.status,/NOT APPROVED/);assert.equal(shown.currentSpecification.characterLimit,20000);
  assert.deepEqual(shown.priorReviewFindings.map(r=>r.findings[0]),[4,3,2,1].map(n=>`Open point ${n}: the reset has no scenario.`));
  assert.equal(shown.objective,OBJECTIVE);assert.match(shown.projectEvidence.reviewedResearch.text,/no server/);
  for(const key of ['savedSpecificationCheckpoint','specificationRecovery','planRevision'])assert.equal(key in shown.projectEvidence,false);
  const other=mission({covered:false});await other.run('compose','compose',text(5));
- assert.equal(instructions,other.inputs[0].instructions,'the instructions of the writer are the ones of every specification');
+ const both=other.inputs[0].instructions,ending=instructions.indexOf('\nTARGETED CORRECTIONS');
+ assert.ok(ending>0&&both.startsWith(instructions.slice(0,ending)),'the rules of the writer are the ones of every specification; only the form of its answer differs');
 
  // Its reviewer gets the same history, and the same instructions as the reviewer of every other specification.
  await h.run('review','review',review('revise','Open point 5: the reset has no scenario.'),{dependencies:['compose']});
@@ -148,8 +161,8 @@ test('a version that a review refused already is not reviewed again: its writer 
   assert.match(first.error,/identical to one that the independent review refused/);assert.equal(h.commits.length,0);
   assert.equal(first.saved.specificationValidationFeedback,IDENTICAL_PLAN);
   const second=await h.run('compose','compose',text(3),{result:first.saved});
-  assert.equal(second.commit.p_result.text,text(3));
-  assert.match(h.inputs[1].shown.specificationValidationFeedback,/Change the specification until every finding in priorReviewFindings is resolved/);
+  assert.deepEqual(JSON.parse(second.commit.p_result.text),JSON.parse(text(3)));
+  assert.match(h.inputs[1].shown.validationFeedback,/Change the specification until every finding in priorReviewFindings is resolved/);
   assert.equal(h.inputs[1].shown.priorReviewFindings.length,2);
  }
  // The second half of a mission is held to the same rule.
@@ -209,7 +222,7 @@ test('a refused draft that no review has seen returns to its writer with the wor
  await h.run('compose','compose',gameText(2),{result:first.saved});
  const {shown}=h.inputs[1];
  assert.equal(shown.projectEvidence.ownerClarifications,'The counter is blue.');assert.match(shown.projectEvidence.reviewedResearch.text,/no server/);
- assert.equal(shown.rejectedDraft.specification.name,'Counter');assert.ok(shown.rejectedDraft.currentValidation);
+ assert.equal(shown.currentSpecification.specification.name,'Counter');assert.match(shown.currentSpecification.validationProblems.join(),/Final milestone must execute the entire final acceptance contract/);
 });
 
 test('an answer of the reviewer that cannot be used is asked for once more with the reason, and then the mission ends',async()=>{
@@ -259,14 +272,14 @@ test('a plan that breaks the form returns to its writer with the reason, in the 
  assert.match(first.error,/^Invalid project specification: Specification needs/);assert.equal(first.saved.rejectedSpecification,long);
  assert.ok((await h.run('compose','compose',text(1),{result:first.saved})).commit);
  const again=h.inputs[1].shown;
- assert.match(again.rejectedDraft.currentValidation,TOO_LONG);assert.equal(again.rejectedDraft.characterLimit,20000);assert.deepEqual(again.rejectedDraft.specification,seen(long));
- assert.equal(again.rejectedDraft.characters,canonical(seen(long)).length,'a contract that the plan repeats counts once');
+ assert.match(again.currentSpecification.validationProblems.join(),TOO_LONG);assert.equal(again.currentSpecification.characterLimit,20000);assert.deepEqual(again.currentSpecification.specification,seen(long));
+ assert.equal(again.currentSpecification.characters,canonical(seen(long)).length,'a contract that the plan repeats counts once');
 
  // Production's second project: both versions of its first mission were too long, and the review judged them all the same.
  const next=mission({history:written([[{text:long},refusal(1)],[{text:long.replace('Version 3','Version 4')},refusal(2)]])});
  assert.ok((await next.run('compose','compose',text(5))).commit);
  const shown=next.inputs[0].shown;
- assert.match(shown.specificationValidationFeedback,TOO_LONG);assert.match(shown.rejectedDraft.specification.summary,/Version 4/);
+ assert.match(shown.currentSpecification.validationProblems.join(),TOO_LONG);assert.match(shown.currentSpecification.specification.summary,/Version 4/);
  assert.deepEqual(shown.priorReviewFindings.map(r=>r.findings[0]),['Open point 2: the reset has no scenario.','Open point 1: the reset has no scenario.']);
  assert.match((await mission({covered:false}).run('compose','compose',long)).error,TOO_LONG,'the form is checked in every project');
 });
@@ -275,8 +288,8 @@ test('a writer that starts from a valid version without room gets its measured n
  const large=new Set([digest(plan(2)),digest(plan(3))]),h=mission({history:written([[{text:text(1)},refusal(1)],[{text:text(2)},passed]]),large});
  const first=await h.run('compose','compose',text(3));
  const [{shown}]=h.inputs;
- assert.deepEqual(shown.startCapacity,TOO_LARGE.checks);assert.match(shown.specificationValidationFeedback,/development\.objective 12,640 of 12,000 characters/);
- assert.deepEqual(shown.rejectedDraft.specification,seen(text(2)));assert.equal('previousPlan' in shown,false);assert.equal(shown.priorReviewFindings.length,2);
+ assert.deepEqual(shown.startCapacity,TOO_LARGE.checks);assert.match(shown.validationFeedback,/development\.objective 12,640 of 12,000 characters/);
+ assert.deepEqual(shown.currentSpecification.specification,seen(text(2)));assert.equal(shown.priorReviewFindings.length,2);
  assert.match(first.error,/does not fit its start/);assert.deepEqual([first.saved.rejectedSpecification,first.saved.startCapacity],[text(3),TOO_LARGE]);
  assert.equal((await h.run('compose','compose',text(4),{result:first.saved})).commit.p_result.text,text(4));
  // Without a measurement nothing is decided: the version is kept, and no model is asked.
@@ -318,8 +331,8 @@ test('the writer learns every path and every scenario that its form refuses, by 
  const h=mission({history:written([[{text:text(1)},refusal(1)]])}),first=await h.run('compose','compose',answer);
  assert.match(first.error,/^Invalid project specification: Scope requires isolated application\/source\/test paths/);
  assert.ok((await h.run('compose','compose',text(3),{result:first.saved})).commit);
- const told=h.inputs[1].shown.specificationValidationFeedback.split('\n');
- assert.equal(told.length,2);
+ const told=h.inputs[1].shown.currentSpecification.validationProblems.join('\n').split('\n');
+ assert.equal(told.length,3,'both rules, and what a coding run would refuse');
  assert.match(told[0],/below app\/, apps\/, components\/, lib\/, public\/, tests\/ or docs\/, never one of these directories itself, in letters, digits and _ \. - \[ \] only, with no \.env, \.github or node_modules in it\. Refused: "tests\/"; "\.env"$/);
  assert.match(told[1],/never html, body, :root or \*\. Refused: "Reset the board"; "Reload"$/);
  // The rules themselves are what they were: one name for a directory below the root, one element for a text.
@@ -343,7 +356,7 @@ test('the steps of a covered project become one increment with every instruction
  assert.match(first.error,/^Invalid project specification: This project has one coding milestone/);assert.match(first.saved.specificationValidationFeedback,ONE_MILESTONE);
  assert.equal(first.saved.rejectedSpecification,inSteps(...OVER),'its text is kept as it was written');
  assert.ok((await long.run('compose','compose',text(2),{result:first.saved})).commit);
- assert.match(long.inputs[1].shown.specificationValidationFeedback,ONE_MILESTONE);
+ assert.match(long.inputs[1].shown.validationFeedback,ONE_MILESTONE);
  for(const steps of [[400,500],OVER])assert.equal((await mission({covered:false}).run('compose','compose',inSteps(...steps))).commit.p_result.text,inSteps(...steps),'another project keeps its milestones');
 });
 test('a saved plan is only read from the same project',async()=>{
@@ -546,4 +559,36 @@ test('a long plan with a long review never keeps its Director from ordering the 
  assert.equal(shown.assignmentExecution.find(a=>a.assignmentId==='again-job').commissioningRequired,true);
  assert.equal(JSON.parse(decide(true,20000)).savedBodyReferences,undefined);
  assert.ok(decide(false,80000).length<=96000,'the rule is the same for every project');
+});
+
+test('a game plan is corrected by edits alone, from the first review to the approval of the complete result by another agent',async()=>{
+ const wrong=JSON.parse(gameText(1)),rule={id:'r-draw',description:'When is it a draw',category:'other',status:'unresolved',sourceIds:['brief']};
+ wrong.game.rules.rules.push(rule);wrong.game.rules.unknowns.push({id:'u-draw',question:'Automatic or claimed?',status:'open',blocking:true,ruleIds:['r-draw']});
+ const h=mission({profile:'game',evidence:{specificationBudget:{version:1}}}),first=await h.run('compose','compose',JSON.stringify(wrong));
+ assert.match(first.error,/game\.rules\.rules\[id=r-draw\]\.status is "unresolved"/,'the writer learns which rule it is');assert.equal(h.commits.length,0,'no review sees it');
+ // An edit that cannot be applied keeps the version and says why.
+ const missed=await h.run('compose','compose',JSON.stringify({edits:[{op:'remove',path:'game.rules.rules[id=draw]'}]}),{result:first.saved});
+ assert.equal(missed.saved.rejectedSpecification,first.saved.rejectedSpecification);assert.match(missed.saved.specificationEditProblem,/nothing stands at this path/);assert.equal(typeof missed.saved.specificationValidationFeedback,'string');
+ // A complete text is no correction.
+ assert.match((await h.run('compose','compose',()=>gameText(1).replace('"milestones"','"\\u006dilestones"'),{result:first.saved})).error,/Return only the edits/);
+ const done=await h.run('compose','compose',JSON.stringify({edits:[{op:'remove',path:'game.rules.rules[id=r-draw]'},{op:'remove',path:'game.rules.unknowns[id=u-draw]'}]}),{result:missed.saved});
+ assert.match(h.inputs.at(-1).shown.specificationEditProblem,/nothing stands at this path/);assert.match(h.inputs.at(-1).instructions,/TARGETED CORRECTIONS/);
+ assert.equal(digest(JSON.parse(done.commit.p_result.text)),digest(JSON.parse(gameText(1))),'everything else is the text of before');
+ assert.equal(done.commit.p_mission_status,null,'valid is not approved');assert.equal(done.commit.p_result.specificationEdits.edits.length,2);
+
+ await h.run('review','review',review('revise','The summary is wrong.'),{dependencies:['compose']});
+ const revision=await h.run('revise','revision',JSON.stringify({edits:[{op:'set',path:'summary',value:'A complete original counter game. Version 2.'}]}),{dependencies:['review']});
+ assert.equal(digest(JSON.parse(revision.commit.p_result.text)),digest(JSON.parse(gameText(2))));
+ assert.match(h.inputs.at(-1).shown.priorReviewFindings[0].findings[0],/The summary is wrong/);assert.equal(revision.commit.p_mission_status,null);
+ const approved=await h.run('review','review_again',review('approve'),{dependencies:['revision']});
+ const seenByReviewer=h.inputs.at(-1).shown.candidate.result;
+ assert.equal(seenByReviewer.fullSpecificationHash,digest(JSON.parse(gameText(2))),'the reviewer reads the complete result');assert.equal('specificationEdits' in seenByReviewer,false);
+ assert.equal(approved.commit.p_mission_status,'completed');
+});
+
+test('the agent that wrote a specification cannot review it',async()=>{
+ const h=mission();await h.run('compose','compose',text(1));
+ h.m.team[1]=h.m.team[0];
+ assert.match((await h.run('review','review',review('approve'),{dependencies:['compose']})).error,/The writer of a specification cannot review it/);
+ assert.equal(h.commits.length,1);
 });

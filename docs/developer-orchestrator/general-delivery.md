@@ -181,6 +181,16 @@ last session, the manager is asked afterwards.
 When a project waits for its package and nobody was asked, the Director is asked, once, and again after each recovery interval;
 so a Director that never orders it is asked at that pace, not in every pass.
 
+An assignment keeps the model it was given. The first call of a project's assignment routes; later calls, continuations and
+revisions take the model of its last completed call from the ledger (`mission_model_selection`), and it is chosen again only when
+that call failed or the model is no longer admitted. The versions of a specification are one assignment and its reviews another, so
+a reviewer never takes over the writer's model.
+
+A specification is checked by code before its review, and a refusal names every defect with its field (`planProblems`). A covered
+project's writer answers a refusal, of the code or of the reviewer, with edits of the named places
+(`lib/missions/specification-edits.ts`), which are applied all or none; the complete result is validated again and goes to the same
+independent review. The agent that wrote a specification cannot review it.
+
 Nobody above the Director of a covered project decides for it. Rule R7 of `project_org_supersede_exceptions` answers an exception
 that waits for the owner, one the Director raised for itself, and a routine one whose manager was asked about it. The answer
 grants nothing and weakens no security, privacy or review control; the Director reads it in its next session

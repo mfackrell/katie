@@ -5,3 +5,5 @@ export function validateGameAcceptance(spec:unknown,acceptance:unknown):{contrac
 export function runGameModelAcceptance(spec:unknown,acceptance:unknown,applyAction:(state:unknown,action:unknown)=>unknown):any;
 
 export const GAME_RULE_CATEGORIES: readonly string[];
+
+export function gameContractProblems(game:unknown,allowedPaths:string[],finalContract:unknown):string[];

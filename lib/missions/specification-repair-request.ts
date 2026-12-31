@@ -49,8 +49,8 @@ export function retainedSpecificationRepairRequest(claim:Claim,jobs:Assignment[]
  return {instruction,input,outputTokens:missionOutputLimit(claim,input)};
 }
 
-export function retainedSpecificationCountRequest(request:NonNullable<ReturnType<typeof retainedSpecificationRepairRequest>>,model:string){
- return jsonObjectInput({model,instructions:request.instruction+GAME_SPECIFICATION_EXECUTION_RULES,
+export function retainedSpecificationCountRequest(request:NonNullable<ReturnType<typeof retainedSpecificationRepairRequest>>&{edits?:boolean},model:string){
+ return jsonObjectInput({model,instructions:request.instruction+(request.edits?'':GAME_SPECIFICATION_EXECUTION_RULES),
   input:[{role:'user',content:request.input}],text:{format:{type:'json_object'}}});
 }
 

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {validateGameAssessmentCapacity} from './game-evidence';
-import {validateProjectGame,type ProjectGame} from '../../scripts/project-game-rules.mjs';
+import {gameContractProblems,validateProjectGame,type ProjectGame} from '../../scripts/project-game-rules.mjs';
 import {validateContract} from '../../scripts/project-context.mjs';
 import {definitionSchema,validateDefinition} from './definition-of-done';
 import {beginning,shares} from '@/lib/missions/text-room';
@@ -48,29 +48,71 @@ export function requireDefinition(p: ProjectPlan, statements: string[] | null | 
 }
 /** The numbered request a specification mission was given, or null for one that started before there was a definition. */
 export const statementsOf = (evidence: unknown) => { const s = (evidence as {ownerStatements?: unknown} | null | undefined)?.ownerStatements; return Array.isArray(s) ? s.map(String) : null; };
-export function validateProjectPlan(raw: unknown) { const p = projectPlanSchema.parse(raw); if (unstorable(p))
-    throw Error('Specification contains a null character or half of a surrogate pair (a broken emoji), which no database can store; remove it');
+export function validateProjectPlan(raw: unknown) {
+    const p = projectPlanSchema.parse(raw);
+    planRules(p, message => { throw Error(message); });
+    return p;
+}
+/** The rules of a plan that has its form. Each broken one is given to refuse: validation stops at the first, a diagnosis lists all. */
+function planRules(p: ProjectPlan, refuse: (message: string) => void, gameRules?: () => unknown) {
+    if (unstorable(p))
+        refuse('Specification contains a null character or half of a surrogate pair (a broken emoji), which no database can store; remove it');
     // A writer has few drafts. It learns every refused path and scenario at once and by name, because it answers a rule that names no place with the same mistake again.
     const contracts = [...p.milestones.map(m => m.contract), p.finalContract];
     const paths = p.allowedPaths.filter(prefix => !/^(?:app|apps|components|lib|public|tests|docs)\/[a-zA-Z0-9_./[\]-]+\/?$/.test(prefix) || prefix.split('/').some(s => s === '.' || s === '..') || /\.env|\.github|node_modules/.test(prefix));
     const silent = contracts.flatMap(c => c.scenarios.filter(s => !s.steps.some(s => s.action === 'expectText' || s.action === 'expectVisible') || s.steps.some(s => s.action.startsWith('expect') && 'selector' in s && /^(?:\*|html|body|:root)$/i.test(s.selector))).map(s => s.name));
     const named = refusal([['Scope requires isolated application/source/test paths; dependencies, secrets and deployment configuration need a separate decision. ' + PLAN_PATH_RULE, paths], ['Scenarios require actual application assertions. ' + PLAN_ASSERTION_RULE, silent]]);
-    if (named) throw Error(named); for (const c of contracts) {
-    if (new Set(c.scenarios.map(s => s.name)).size !== c.scenarios.length)
-        throw Error('Browser scenario names must be unique within each contract');
-    const steps=c.scenarios.reduce((n,s)=>n+s.steps.length,0);
-    if(steps>100)throw Error(`Browser contract ${c.path} has ${steps} total steps across ${c.scenarios.length} scenarios; maximum 100 TOTAL steps per contract. Consolidate repeated setup into end-to-end scenarios, retaining every required state assertion, invalid action and reload check. Updating finalContract also requires identical updates to the final milestone contract and registered browser scenarios.`);
-    // A coding run reads its contract with these rules. What it would refuse goes back to the writer of the plan instead.
-    const refused = (contract: unknown) => { try { validateContract(contract); return null; } catch (error) { return (error as Error).message; } }, reason = refused(c);
-    if (reason) {
-        const s = c.scenarios.find(s => refused({ path: '/', scenarios: [s] }));
-        throw Error(`No coding run can read ${s ? `scenario ${JSON.stringify(s.name)} of ` : ''}the browser contract ${c.path}: ${reason}. Every path, name, selector, filled value and expected text is one line without control characters and has a visible character; only an expected text may be empty.`);
+    if (named) refuse(named);
+    for (const c of contracts) {
+        if (new Set(c.scenarios.map(s => s.name)).size !== c.scenarios.length)
+            refuse('Browser scenario names must be unique within each contract');
+        const steps = c.scenarios.reduce((n, s) => n + s.steps.length, 0);
+        if (steps > 100) refuse(`Browser contract ${c.path} has ${steps} total steps across ${c.scenarios.length} scenarios; maximum 100 TOTAL steps per contract. Consolidate repeated setup into end-to-end scenarios, retaining every required state assertion, invalid action and reload check. Updating finalContract also requires identical updates to the final milestone contract and registered browser scenarios.`);
+        // A coding run reads its contract with these rules. What it would refuse goes back to the writer of the plan instead.
+        const refused = (contract: unknown) => { try { validateContract(contract); return null; } catch (error) { return (error as Error).message; } }, reason = refused(c);
+        if (reason) {
+            const s = c.scenarios.find(s => refused({ path: '/', scenarios: [s] }));
+            refuse(`No coding run can read ${s ? `scenario ${JSON.stringify(s.name)} of ` : ''}the browser contract ${c.path}: ${reason}. Every path, name, selector, filled value and expected text is one line without control characters and has a visible character; only an expected text may be empty.`);
+        }
     }
-} if (digest(p.milestones.at(-1)!.contract) !== digest(p.finalContract))
-    throw Error('Final milestone must execute the entire final acceptance contract'); if(p.game){validateProjectGame(p.game,p.allowedPaths,p.finalContract);validateGameAssessmentCapacity(p);if(canonical(specificationView(p)).length>GAME_SPECIFICATION_LIMIT)throw Error('Specification exceeds the 40,000-character lossless game approval/evidence package; preserve requirements and remove duplicate explanatory material');}
+    if (digest(p.milestones.at(-1)!.contract) !== digest(p.finalContract))
+        refuse('Final milestone must execute the entire final acceptance contract');
+    if (p.game) {
+        if (gameRules) gameRules(); else validateProjectGame(p.game,p.allowedPaths,p.finalContract);
+        try { validateGameAssessmentCapacity(p); } catch (error) { refuse((error as Error).message); }
+        if (canonical(specificationView(p)).length>GAME_SPECIFICATION_LIMIT) refuse('Specification exceeds the 40,000-character lossless game approval/evidence package; preserve requirements and remove duplicate explanatory material');
+    }
     // A contract that equals finalContract is counted once, as every plan needs both.
-    else { const characters = canonical(specificationView(p)).length; if (characters > SPECIFICATION_LIMIT)
-        throw Error(`Specification needs ${characters.toLocaleString('en-US')} characters, maximum ${SPECIFICATION_LIMIT.toLocaleString('en-US')}; a milestone contract that equals finalContract is counted once. Preserve every requirement; state each one once, shorten the instructions and give a milestone contract only the steps that prove that milestone`); } return p; }
+    else {
+        const characters = canonical(specificationView(p)).length;
+        if (characters > SPECIFICATION_LIMIT)
+            refuse(`Specification needs ${characters.toLocaleString('en-US')} characters, maximum ${SPECIFICATION_LIMIT.toLocaleString('en-US')}; a milestone contract that equals finalContract is counted once. Preserve every requirement; state each one once, shorten the instructions and give a milestone contract only the steps that prove that milestone`);
+    }
+}
+/** Where a value of a plan stands, as its writer addresses it: definitionOfDone.context[0]. */
+export const fieldPath = (path: ReadonlyArray<string | number>) => path.reduce<string>((all, part) => typeof part === 'number' ? `${all}[${part}]` : all ? `${all}.${part}` : part, '');
+function shapeProblems(error: z.ZodError): string[] {
+    return error.issues.flatMap(issue => issue.code === 'invalid_union'
+        ? [`${fieldPath(issue.path)}: matches none of the allowed forms (${[...new Set(issue.unionErrors.flatMap(e => e.issues.map(i => `${fieldPath(i.path.slice(issue.path.length)) || 'value'}: ${i.message}`)))].slice(0, 6).join('; ')})`]
+        : [`${fieldPath(issue.path) || 'the specification'}: ${issue.message}`]);
+}
+/** Everything that keeps a saved draft from being a valid plan, each with the field it is about. An empty list says that
+ * the validation accepts it; nothing here accepts a plan that the validation refuses. */
+export function planProblems(raw: unknown, game: boolean, statements: string[] | null | undefined): string[] {
+    const found: string[] = [], attempt = (check: () => unknown) => { try { check(); } catch (error) { found.push(error instanceof z.ZodError ? shapeProblems(error).join('\n') : (error as Error).message); } };
+    const shape = projectPlanSchema.safeParse(raw), draft = raw as ProjectPlan | null;
+    const registered = (p: ProjectPlan) => { for (const problem of gameContractProblems(p.game, p.allowedPaths, p.finalContract)) found.push('Game contract invalid: ' + problem); };
+    if (game && !draft?.game) found.push('game: a game specification requires source-grounded rules, a pure engine and registered acceptance');
+    if (shape.success) {
+        attempt(() => planRules(shape.data, message => found.push(message), () => registered(shape.data)));
+        attempt(() => requireDefinition(shape.data, statements));
+    } else {
+        found.push(...shapeProblems(shape.error));
+        // A field of the wrong form elsewhere does not hide what is wrong with the game.
+        if (draft?.game && Array.isArray(draft.allowedPaths) && Array.isArray(draft.finalContract?.scenarios)) registered(draft);
+    }
+    return [...new Set(found)];
+}
 // A Project Director orders one package that covers the whole approved contract (project_package_command). A valid plan in several
 // cumulative milestones becomes that one increment in a covered project, with every instruction in its order; the last milestone
 // already carries the final contract. Nothing is cut: instructions that are too long for one milestone go back to the writer.

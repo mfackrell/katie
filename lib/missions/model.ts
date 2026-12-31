@@ -23,7 +23,7 @@ class MissionBeforeProviderDispatchExpired extends Error {
  constructor(){super('Mission execution time window exhausted before dispatch; saved work remains intact');this.name='MissionBeforeProviderDispatchExpired';}
 }
 export type ManagementModelResponse={text:string;hash:string;callId:string;requestHash:string;responseId:string;requestId:string;provider:string;model:string;status:string;output:unknown[];usage:unknown};
-export type ModelResult={managementResponse?:ManagementModelResponse;text:string;sources:Array<{url:string;title:string}>;calculations:unknown[];model:string;provider?:string;routingReason?:string;attemptedModels?:string[];composerNotes?:string;requestedExecutionEffort?:string;specificationNormalization?:{candidateHash:string;expandedHash:string;operation:string;independentReviewRequired:boolean};revisionPatch?:{baseHash:string;resultHash:string;edits:Array<{before:string;after:string}>}};
+export type ModelResult={managementResponse?:ManagementModelResponse;text:string;sources:Array<{url:string;title:string}>;calculations:unknown[];model:string;provider?:string;routingReason?:string;attemptedModels?:string[];composerNotes?:string;requestedExecutionEffort?:string;specificationNormalization?:{candidateHash:string;expandedHash:string;operation:string;independentReviewRequired:boolean};revisionPatch?:{baseHash:string;resultHash:string;edits:Array<{before:string;after:string}>};specificationEdits?:{baseHash:string;resultHash:string;edits:unknown[]}};
 // The calls of a project under the owner's coding authority are admitted against that authority's account.
 function nativeAccounting(claim:Claim){
  return {
@@ -61,7 +61,14 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
  if(claim.mission.project_kind==='management'&&tools!=='none')throw Error('Management tools must remain disabled');
  const executionDeadline=missionExecutionDeadline(claim);
  if(savedReview)return savedReview;
- let choices=await orchestrationChoices({objective:claim.mission.objective,instruction:
+ // A project's assignment keeps the model it was given, for every later call, attempt and revision. It is routed again only
+ // when that model failed, is not available any more, or cannot take this call.
+ const selection=claim.mission.project_id&&!ordinary?await rpc<string|null>('mission_model_selection',{p_job:claim.job.id})
+  .catch(error=>{console.warn('[Missions] Saved model selection unavailable',{jobId:claim.job.id,error:error instanceof Error?error.message.slice(0,200):'unknown'});return null;}):null;
+ const separator=typeof selection==='string'?selection.indexOf(':'):-1;
+ const retained=separator>0?{provider:(selection as string).slice(0,separator),modelId:(selection as string).slice(separator+1)}:undefined;
+ const route=async(keep?:typeof retained)=>{
+  const routed=await orchestrationChoices({objective:claim.mission.objective,instruction:
   `CURRENT EXECUTION STAGE: ${claim.job.role}. Available tools for THIS call: ${tools}. Complete input size: ${instruction.length+input.length} characters; select a model with sufficient context capacity. `+
   (['compose','revise'].includes(claim.job.role)?'Synthesize the saved worker evidence; research has already been delegated. Do not classify this as a new web search. ':'')+
   (claim.job.role==='review'?'Independently verify the saved work and original objective. ':'')+claim.job.instruction,
@@ -78,16 +85,26 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
   // The server already knows specification writing is architecture/planning.
   // Avoid paying a second classifier to rediscover this known phase.
   planning:claim.job.role==='plan'||(claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)),
-  synthesis:['compose','revise'].includes(claim.job.role)});
- if(claim.mission.project_kind==='management')choices=await executiveChoices(choices);
+  synthesis:['compose','revise'].includes(claim.job.role),...(keep?{retained:keep}:{})});
+  return claim.mission.project_kind==='management'?await executiveChoices(routed):routed;
+ };
+ const choices=await route(retained);
+ let keptOnly=retained!==undefined&&choices.length===1&&choices[0].provider.name===retained.provider&&choices[0].modelId===retained.modelId;
  const acceptanceInjection=Boolean(process.env.KATIE_ACCEPTANCE_MISSION_ID&&process.env.KATIE_ACCEPTANCE_MISSION_ID===claim.mission.id&&claim.job.role==='work'&&claim.mission.objective.startsWith('[SYNTHETIC PROVIDER FAILOVER ACCEPTANCE]')&&(claim.mission.project_evidence as {syntheticFaultAcceptance?:boolean}|null)?.syntheticFaultAcceptance===true);
  const attemptedModels:string[]=[];
  const failedProviders=new Set<string>();
  let last:unknown;
  let incomplete:Record<string,unknown>|undefined;
  let expandedOutputTokens:number|undefined;
+ // The kept model could not answer this call: now, and only now, another choice is made.
+ const chooseAgain=async()=>{
+  if(!keptOnly)return;
+  keptOnly=false;
+  try{choices.push(...await route());}
+  catch(error){console.warn('[Missions] No other model could be chosen',{jobId:claim.job.id,error:error instanceof Error?error.message.slice(0,350):'unknown'});}
+ };
  for(const choice of choices){
-  if(failedProviders.has(choice.provider.name))continue;
+  if(failedProviders.has(choice.provider.name)||attemptedModels.includes(choice.provider.name+':'+choice.modelId))continue;
   attemptedModels.push(choice.provider.name+':'+choice.modelId);
   try{
    let result:ModelResult;
@@ -118,6 +135,7 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
       remainingTokens:error.capacity?.remainingTokens,admissionDiagnostic:error.admissionDiagnostic,attemptedModels});
     }
     console.info('[Missions] Candidate not admitted; no provider call made',{jobId:claim.job.id,model:choice.modelId,requested:error.requestedTokens,remaining:error.capacity?.remainingTokens});
+    await chooseAgain();
     continue;
    }
    const detail=error instanceof Error?error.message:String(error);
@@ -132,6 +150,7 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
        !(['server_error','rate_limit_exceeded'].includes(String(error.partial.providerErrorCode))||providerCreditExhausted(error.partial.providerErrorCode))))throw error;
    if(!emptyTruncation&&(await orchestrationFailure(choice,error)==='provider'||isCreditExhaustion(error)))failedProviders.add(choice.provider.name);
    console.warn('[Missions] Model attempt failed; trying next eligible provider',{jobId:claim.job.id,provider:choice.provider.name,model:choice.modelId,error:detail.slice(0,350)});
+   await chooseAgain();
   }
  }
  if(last instanceof MissionAdmissionError)throw new MissionModelFailure('No eligible model request fits the remaining mission allowance. Saved work and all usage are preserved.',{...incomplete,admissionDenied:true,admissionReason:last.message,requestedTokens:last.requestedTokens,remainingTokens:last.capacity?.remainingTokens,admissionDiagnostic:last.admissionDiagnostic,attemptedModels});
@@ -146,6 +165,8 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
  const gameSpecification=claim.mission.project_kind==='specification'&&(claim.mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game';
  const specificationV2=(claim.mission.project_evidence as {specificationBudget?:{version?:number}}|null)?.specificationBudget?.version===2;
  const specificationPatch=typeof claim.job.payload?.specificationPatchBaseHash==='string';
+ // The answer is a list of edits, which the application applies to the saved plan (specification-edits.ts).
+ const specificationEdits=claim.job.payload?.specificationEdits===true&&['compose','revise'].includes(claim.job.role)&&reviewFormat!=='source_selection';
  const targetedPatch=claim.job.role==='revise'&&typeof claim.job.payload.revisionPatchBaseHash==='string';
  const deliverableEnvelope=!targetedPatch&&claim.mission.project_kind!=='specification'&&['compose','revise'].includes(claim.job.role);
  if(targetedPatch)instruction+='\nTARGETED REVISION CONTRACT: Return only JSON with edits:[{before,after}] and composerNotes set to an empty string. Each before must be an exact unique span of the saved compose candidate. Make only the specified factual corrections, at most eight non-overlapping edits, together changing no more than 35% of the original text or 6000 original characters. Preserve all other source references and wording. The server applies these edits and independently reviews the COMPLETE resulting artifact. Never claim review passed.';
@@ -173,8 +194,8 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
   const calculatorAvailable=tools==='calculate'&&turn<3&&calculations.length<8;
   const calculatorPhase=tools!=='calculate'?'':'\nUse the calculator whenever the assignment needs arithmetic; for qualitative analysis without arithmetic, return the complete analysis directly without a tool call. Return the COMPLETE assigned analysis as explanatory prose and tables when ready. Do not emit tool arguments as your final answer. '+(calculatorAvailable?`Request useful independent calculations together. At most ${8-calculations.length} additional calculator calls are available across ${3-turn} remaining tool turns; finish as soon as you have the needed results.`:'The calculator phase is finished. No tools remain; finish using the returned results and state any remaining limitation.');
   // The JSON-object transport must be named in the input itself; jsonObjectInput guarantees it.
-  const request=jsonObjectInput({...(ordinary?{service_tier:'default'}:{}),model:selectedModel,instructions:instruction+(gameSpecification&&!specificationPatch&&drafting?GAME_SPECIFICATION_EXECUTION_RULES:'')+calculatorPhase+(tools==='research'?'\nUse live web search for this assignment and cite consulted primary pages with native inline URL citations. Use at most four native web calls. If the first query returns no results, broaden the query before concluding that research is unavailable. Return source-supported findings and explicitly identify gaps; do not substitute remembered URLs or claim uncited research.':'')+(gameSpecification&&specificationV2&&!specificationPatch&&drafting?'\n'+COMPACT_GAME_INSTRUCTION:''),input:context,max_output_tokens:outputTokens,store:false,executionEffort:targetedPatch?'low' as const:deliverableEnvelope?'medium' as const:undefined,...(thinking?{reasoning:{effort}}:{}),
-   ...(managementEnvelope?{text:{format:{type:'json_object'}}}:reviewFormat?{text:{format:missionReviewFormat(reviewFormat)}}:targetedPatch||specificationPatch?{text:{format:zodTextFormat(missionRevisionPatchSchema,'mission_revision_patch')}}:claim.job.role==='plan'?{text:{format:zodTextFormat(planSchema,'mission_plan')}}:claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?{text:{format:gameSpecification?{type:'json_object'}:zodTextFormat(projectPlanSchema.omit({game:true}),'project_specification')}}:deliverableEnvelope?{text:{format:zodTextFormat(missionDeliverableSchema,'mission_deliverable')}}:{}),
+  const request=jsonObjectInput({...(ordinary?{service_tier:'default'}:{}),model:selectedModel,instructions:instruction+(gameSpecification&&!specificationPatch&&!specificationEdits&&drafting?GAME_SPECIFICATION_EXECUTION_RULES:'')+calculatorPhase+(tools==='research'?'\nUse live web search for this assignment and cite consulted primary pages with native inline URL citations. Use at most four native web calls. If the first query returns no results, broaden the query before concluding that research is unavailable. Return source-supported findings and explicitly identify gaps; do not substitute remembered URLs or claim uncited research.':'')+(gameSpecification&&specificationV2&&!specificationPatch&&drafting?'\n'+COMPACT_GAME_INSTRUCTION:''),input:context,max_output_tokens:outputTokens,store:false,executionEffort:targetedPatch?'low' as const:deliverableEnvelope?'medium' as const:undefined,...(thinking?{reasoning:{effort}}:{}),
+   ...(managementEnvelope?{text:{format:{type:'json_object'}}}:reviewFormat?{text:{format:missionReviewFormat(reviewFormat)}}:targetedPatch||specificationPatch?{text:{format:zodTextFormat(missionRevisionPatchSchema,'mission_revision_patch')}}:claim.job.role==='plan'?{text:{format:zodTextFormat(planSchema,'mission_plan')}}:claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?{text:{format:gameSpecification||specificationEdits?{type:'json_object'}:zodTextFormat(projectPlanSchema.omit({game:true}),'project_specification')}}:deliverableEnvelope?{text:{format:zodTextFormat(missionDeliverableSchema,'mission_deliverable')}}:{}),
    ...(tools==='research'?{tools:[{type:'web_search',search_context_size:'low'}],include:['web_search_call.action.sources'],tool_choice:'required',max_tool_calls:4}:calculatorAvailable?{tools:[calculator],tool_choice:'auto'}:{}),
   });
   const countInput:Record<string,unknown>={...request};

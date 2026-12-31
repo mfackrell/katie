@@ -30,7 +30,9 @@ export function ownerStatements(objective:string,clarifications=''):string[]{
 export function validateDefinition(raw:unknown,statements:string[],contractScenarios:string[]):DefinitionOfDone{
  const definition=definitionSchema.parse(raw),problems:string[]=[];
  const attempt=(check:()=>unknown)=>{try{check();}catch(error){problems.push((error as Error).message);}};
- attempt(()=>validateLiveScenarios(definition.live));
+ // Each check by itself, so that one that proves nothing does not hide the next one.
+ for(const check of definition.live)attempt(()=>validateLiveScenarios([check]));
+ if(!problems.length)attempt(()=>validateLiveScenarios(definition.live));
  const mapped=definition.outcomes.flatMap(o=>o.statements),known=new Set([...mapped,...definition.context]);
  const missing=statements.map((_,i)=>i+1).filter(n=>!known.has(n)),unknown=[...known].filter(n=>n>statements.length),both=definition.context.filter(n=>mapped.includes(n));
  if(missing.length)problems.push('Statements of the owner without an outcome: '+missing.map(n=>`${n} (${JSON.stringify(statements[n-1].slice(0,90))})`).join('; '));

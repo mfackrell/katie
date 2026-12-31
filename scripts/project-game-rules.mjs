@@ -1,6 +1,12 @@
 import {isDeepStrictEqual} from 'node:util';
 // Game-domain contract only: no executive orchestration or authority to deploy.
-const ok = (condition, message) => { if (!condition) throw Error('Game contract invalid: ' + message); };
+// A check throws the first problem. gameContractProblems runs the same checks and lists every one of them.
+let problems = null;
+const ok = (condition, message) => {
+  if (condition) return;
+  if (!problems) throw Error('Game contract invalid: ' + message);
+  problems.push(message);
+};
 const object = x => x !== null && typeof x === 'object' && !Array.isArray(x);
 const label = x => typeof x === 'string' && x.trim().length > 0;
 const id = x => label(x) && /^[a-z][a-z0-9-]{0,79}$/.test(x);
@@ -25,8 +31,8 @@ export function validateGameRules(spec) {
   ok(id(spec.game.id) && label(spec.game.title) && label(spec.game.edition) && ['original','reproduction'].includes(spec.game.kind),'identify game and edition');
   const sourceIds=ids(spec.sources,'sources');
   for(const source of spec.sources){
-    ok(['user','official','authorized_reference','other'].includes(source.kind) && label(source.reference),'source needs kind and reference');
-    if(source.kind==='official')ok(label(source.edition),'official source needs edition');
+    ok(['user','official','authorized_reference','other'].includes(source.kind) && label(source.reference),'source '+source.id+' needs kind and reference');
+    if(source.kind==='official')ok(label(source.edition),'official source '+source.id+' needs edition');
   }
   const ruleIds=ids(spec.rules,'rules');
   const invalidCategories=spec.rules.filter(rule=>!categories.has(rule.category));
@@ -35,7 +41,7 @@ export function validateGameRules(spec) {
   for(const rule of spec.rules){
     ok(label(rule.description) && categories.has(rule.category) && ['verified','approved_interpretation','unresolved'].includes(rule.status),'rule '+rule.id+' incomplete');
     refs(rule.sourceIds,sourceIds,'rule '+rule.id+' sourceIds');
-    if(rule.status==='approved_interpretation')ok(rule.sourceIds.some(sourceId=>spec.sources.find(s=>s.id===sourceId).kind==='user'),'approved interpretation requires user decision source');
+    if(rule.status==='approved_interpretation')ok(rule.sourceIds.some(sourceId=>spec.sources.find(s=>s.id===sourceId).kind==='user'),'approved interpretation requires user decision source: rule '+rule.id+' names none in sourceIds');
     if(rule.status==='unresolved')unresolvedRules.push(rule.id);
   }
   ok(Array.isArray(spec.unknowns),'unknowns array is required');
@@ -51,7 +57,7 @@ export function validateGameRules(spec) {
   }
   const invariantIds=ids(spec.invariants,'invariants');
   for(const invariant of spec.invariants){
-    ok(label(invariant.description),'invariant needs description');
+    ok(label(invariant.description),'invariant '+invariant.id+' needs description');
     refs(invariant.ruleIds,ruleIds,'invariant '+invariant.id+' ruleIds');
   }
   ok(object(spec.stateModel) && json(spec.stateModel.initialState) && Array.isArray(spec.stateModel.phases) && spec.stateModel.phases.every(label),'stateModel needs serializable initialState and phases');
@@ -73,16 +79,16 @@ export function validateGameAcceptance(spec,acceptance) {
       ok(s.steps.every(step=>object(step) && object(step.action) && label(step.action.type) && json(step.action) && json(step.expectedState)),'model scenario '+s.id+' needs exact expected states');
     }else{
       browser++;
-      ok(s.steps.every(step=>object(step) && ['goto','click','fill','expectText','expectVisible'].includes(step.action)),'unsupported browser action');
+      ok(s.steps.every(step=>object(step) && ['goto','click','fill','expectText','expectVisible'].includes(step.action)),'unsupported browser action in scenario '+s.id);
       ok(s.steps.some(step=>['expectText','expectVisible'].includes(step.action)),'browser scenario '+s.id+' needs assertion');
       ok(s.steps.every(step=>step.action==='goto'?typeof step.path==='string' && step.path.startsWith('/') && !step.path.startsWith('//') : label(step.selector)),'browser scenario '+s.id+' invalid path/selector');
-      ok(s.steps.every(step=>!['fill','expectText'].includes(step.action)||typeof step.value==='string'),'browser expected value missing');
+      ok(s.steps.every(step=>!['fill','expectText'].includes(step.action)||typeof step.value==='string'),'browser expected value missing in scenario '+s.id);
     }
   }
   ok(model>0 && browser>0,'a browser game needs model and real-browser contracts');
   const missing=spec.rules.filter(rule=>rule.status!=='unresolved'&&!covered.has(rule.id)).map(rule=>rule.id);
   ok(missing.length===0,missing.map(id=>'approved rule '+id+' missing acceptance coverage').join('; '));
-  return {gameId:spec.game.id,scenarioCount:scenarioIds.size,modelScenarioCount:model,browserScenarioCount:browser,pendingAmbiguities:rules.unresolvedBlocking,contractReady:rules.unresolvedBlocking.length===0&&rules.unresolvedRules.length===0};
+  return {gameId:spec.game.id,scenarioCount:scenarioIds.size,modelScenarioCount:model,browserScenarioCount:browser,pendingAmbiguities:rules.unresolvedBlocking,unresolvedRules:rules.unresolvedRules,contractReady:rules.unresolvedBlocking.length===0&&rules.unresolvedRules.length===0};
 }
 // The first JSON path at which two states differ, with both values (bounded).
 const ABSENT=Symbol('absent');
@@ -127,8 +133,21 @@ export function validateProjectGame(game,allowedPaths,finalContract) {
   ok(typeof game.enginePath==='string' && /^(?:app|lib)\/[a-zA-Z0-9_/-]+\.(?:ts|mjs)$/.test(game.enginePath) && !game.enginePath.split('/').includes('..'),'pure engine path required');
   ok(allowedPaths.some(p=>p===game.enginePath||p.endsWith('/')&&game.enginePath.startsWith(p)),'engine outside approved paths');
   const preflight=validateGameAcceptance(game.rules,game.acceptance);
-  ok(preflight.contractReady,'resolve game rules and blocking unknowns before coding');
+  ok(preflight.contractReady,'resolve game rules and blocking unknowns before coding: '+[
+    ...preflight.unresolvedRules.map(rule=>'game.rules.rules[id='+rule+'].status is "unresolved"'),
+    ...preflight.pendingAmbiguities.map(unknown=>'game.rules.unknowns[id='+unknown+'] is open and blocking')].join('; ')
+    +'. Settle each one from a source it names. A rule that neither the owner nor a source requires is left out; its question may stay as an unknown that does not block. Never invent an approval of the owner');
   const scenarios=game.acceptance.scenarios.filter(s=>s.kind==='browser').map(s=>({name:s.id,steps:s.steps}));
-  ok(isDeepStrictEqual(structuredClone(scenarios),structuredClone(finalContract.scenarios)),'final browser contract must exactly execute registered game scenarios');
+  const difference=firstDifference(structuredClone(scenarios),structuredClone(finalContract.scenarios),'finalContract.scenarios');
+  ok(!difference,'final browser contract must exactly execute registered game scenarios'+(difference?': '+difference.path+' is '+difference.actual+', registered is '+difference.expected:''));
   return game;
+}
+/** Every problem that keeps a game from being registered, not only the first. The checks are those of validateProjectGame. */
+export function gameContractProblems(game,allowedPaths,finalContract) {
+  let found;problems=[];
+  try{validateProjectGame(game,allowedPaths,finalContract);}
+  // A part that is missing altogether ends the checks that read it; what was found before it says so.
+  catch(error){if(!problems.length)problems.push('the game registration cannot be read: '+error.message);}
+  finally{found=[...new Set(problems)];problems=null;}
+  return found;
 }

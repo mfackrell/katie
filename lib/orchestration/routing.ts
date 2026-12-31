@@ -23,7 +23,7 @@ export function eligibleProjectPrice(m:PricedModel,now=Date.now()):boolean{
  return m.pricing_status==='verified'&&Number.isFinite(verified)&&verified<=now&&now-verified<86400000
   &&rate(m.pricing_input_per_1m)&&rate(m.pricing_output_per_1m);
 }
-export async function orchestrationChoices(input:{objective:string;instruction:string;requestId:string;research?:boolean;review?:boolean;planning?:boolean;management?:boolean;projectPricing?:boolean;synthesis?:boolean;accounting?:Accounting;fixedModel?:{provider:string;modelId:string}}):Promise<OrchestrationChoice[]>{
+export async function orchestrationChoices(input:{objective:string;instruction:string;requestId:string;research?:boolean;review?:boolean;planning?:boolean;management?:boolean;projectPricing?:boolean;synthesis?:boolean;accounting?:Accounting;fixedModel?:{provider:string;modelId:string};retained?:{provider:string;modelId:string}}):Promise<OrchestrationChoice[]>{
  const registry=input.management||input.projectPricing?await getSupabaseAdminClient().from('model_registry').select('provider_name,model_id,is_active,reasoning_tier,capability_status,pricing_status,routing_eligibility,capability_verified_at,pricing_verified_at,pricing_input_per_1m,pricing_output_per_1m'):null;
  if(registry?.error)throw Error('Executive model verification unavailable');
  const executiveRegistry=(registry?.data??[]) as ExecutiveModel[];
@@ -83,6 +83,14 @@ export async function orchestrationChoices(input:{objective:string;instruction:s
   }
  } satisfies LlmProvider));
  if(!providers.length)throw new ProviderAvailabilityError(failures);
+ // The model this work already has passed every eligibility rule above again, so no inference chooses it a second time.
+ if(input.retained){
+  const {provider:name,modelId}=input.retained,provider=providers.some(p=>p.name===name)&&inventory.get(name)?.has(modelId)?health.providers.find(p=>p.name===name):undefined;
+  if(provider){
+   console.info('[Orchestration] Model of the assignment retained',{requestId:input.requestId,model:name+':'+modelId});
+   return [{provider,modelId,reasoning:'Retained selection of this assignment'}];
+  }
+ }
  const decision=await chooseProvider(input.objective+'\n'+input.instruction,
   'Autonomous assignment. Choose the strongest available model/submodel for this exact task, not the cheapest default. '+
   (input.research?'Native live web search with cited receipts required. ':'')+
