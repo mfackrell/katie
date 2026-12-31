@@ -49,6 +49,7 @@ test('exactly the plan that is handed over is checked, and what the check left o
  const {problems,record}=await checkedPlan(counterCheck,counter());
  assert.deepEqual(problems,[]);assert.deepEqual([record.checked,record.notChecked],[['model','browser'],['signs in']]);
  const evidence=simulationEvidence(record);assert.deepEqual([evidence.program,evidence.notChecked],[counterCheck,['signs in']]);assert.equal(simulationEvidence(undefined),undefined);
+ assert.match(evidence.note,/clickAny the first usable selector and of it the first element in the order of the page/);
  const refused=async(pattern,program,text=counter())=>{const r=await checkedPlan(program,text);assert.match(r.problems.join('\n'),pattern);assert.equal(r.record,undefined);};
  await refused(/Simulation of model: step 1: the count is 1/,counterCheck,counter(p=>{p.game.acceptance.scenarios[0].steps[0].expectedState.count=5;}));
  await refused(/were not simulated/,undefined);
