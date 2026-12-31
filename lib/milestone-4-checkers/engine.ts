@@ -207,10 +207,6 @@ function isOpponentPiece(side: Side, piece: Piece): boolean {
   return !ownsPiece(side, piece);
 }
 
-function isKing(piece: Piece): boolean {
-  return piece === 'R' || piece === 'B';
-}
-
 function isMan(piece: Piece): boolean {
   return piece === 'r' || piece === 'b';
 }
