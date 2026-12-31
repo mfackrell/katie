@@ -54,7 +54,7 @@ export function validateProjectPlan(raw: unknown) {
     return p;
 }
 /** The rules of a plan that has its form. Each broken one is given to refuse: validation stops at the first, a diagnosis lists all. */
-function planRules(p: ProjectPlan, refuse: (message: string) => void, gameRules: () => unknown = () => validateProjectGame(p.game!, p.allowedPaths, p.finalContract)) {
+function planRules(p: ProjectPlan, refuse: (message: string) => void, gameRules?: () => unknown) {
     if (unstorable(p))
         refuse('Specification contains a null character or half of a surrogate pair (a broken emoji), which no database can store; remove it');
     // A writer has few drafts. It learns every refused path and scenario at once and by name, because it answers a rule that names no place with the same mistake again.
@@ -78,9 +78,9 @@ function planRules(p: ProjectPlan, refuse: (message: string) => void, gameRules:
     if (digest(p.milestones.at(-1)!.contract) !== digest(p.finalContract))
         refuse('Final milestone must execute the entire final acceptance contract');
     if (p.game) {
-        gameRules();
+        if (gameRules) gameRules(); else validateProjectGame(p.game,p.allowedPaths,p.finalContract);
         try { validateGameAssessmentCapacity(p); } catch (error) { refuse((error as Error).message); }
-        if (canonical(specificationView(p)).length > GAME_SPECIFICATION_LIMIT) refuse('Specification exceeds the 40,000-character lossless game approval/evidence package; preserve requirements and remove duplicate explanatory material');
+        if (canonical(specificationView(p)).length>GAME_SPECIFICATION_LIMIT) refuse('Specification exceeds the 40,000-character lossless game approval/evidence package; preserve requirements and remove duplicate explanatory material');
     }
     // A contract that equals finalContract is counted once, as every plan needs both.
     else {

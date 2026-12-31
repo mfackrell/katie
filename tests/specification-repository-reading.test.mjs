@@ -58,7 +58,9 @@ function world({profile='software',covered=true,repository=true,answers,evidence
  const model=async(claim,instruction,input,tools,format)=>{
   if(format==='source_selection'){questions.push({instruction,input:JSON.parse(input),length:input.length,claim});const answer=(answers??[{paths:['app/board/page.tsx','lib/sign-in.ts','lib/invented.ts'],find:['chooseOpponentMove']},{paths:['tests/board/board.test.ts'],find:[]}])[(questions.length-1)%2];if(answer instanceof Error)throw answer;return{text:JSON.stringify(answer)};}
   calls.push({role:claim.job.role,key:claim.job.job_key,instruction,input,tools,format,evidence:claim.mission.project_evidence});
-  return{text:claim.job.role==='review'?verdict(approve):JSON.stringify(plan),model:'fixture',provider:'openai',sources:[],calculations:[]};
+  // A writer that is shown a version answers with the edits that turn it into the plan.
+  const corrects=claim.job.role!=='review'&&JSON.parse(input).currentSpecification?JSON.stringify({edits:plan.requirements.map((value,i)=>({op:'set',path:`requirements[${i}]`,value}))}):null;
+  return{text:claim.job.role==='review'?verdict(approve):corrects??JSON.stringify(plan),model:'fixture',provider:'openai',sources:[],calculations:[]};
  };
  const start=(key,attempts=1)=>Object.assign(jobs.find(j=>j.job_key===key),{status:'running',attempts,lease:id(),lease_until:new Date(Date.now()+360000).toISOString()});
  const run=async(key,act=model)=>{

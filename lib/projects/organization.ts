@@ -667,7 +667,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    if(error||!execution)throw Error('Retained specification authenticated execution receipt unavailable');
    const receipt=(execution.provider_receipt as {receipt:ManagementRow}).receipt;
    const reference={provider:String(receipt.provider),model:String(receipt.model)};
-   const routing=selectionRouting(calls!.filter(c=>authenticated(c,'routing')),execution);
+   const routing=selectionRouting(calls!.filter(c=>authenticated(c,'routing')),execution,calls!);
    if(!routing.length)throw Error('Retained specification routing reservation unavailable');
    const routingTokens=routing.reduce((sum,c)=>sum+Math.max(Number(c.reserved_tokens),Number(c.actual_tokens)),0);
    const counted=await countSpecification(retainedSpecificationCountRequest(request,reference.model),reference);
@@ -739,7 +739,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
     .sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)))[0];
    if(!execution)
     throw Error('Retained composition provider receipt does not match sizing reference');
-   const routing=selectionRouting(calls.filter(c=>authenticated(c,'routing')),execution);
+   const routing=selectionRouting(calls.filter(c=>authenticated(c,'routing')),execution,calls);
    if(!routing.length)throw Error('Retained lifecycle routing reservation unavailable');
    const routingTokens=routing.reduce((sum,c)=>sum+Math.max(Number(c.reserved_tokens),Number(c.actual_tokens)),0);
    const countBody=review.role==='revise'?retainedSpecificationCountRequest(request,reference.model):initialReviewCountRequest(request,reference.model);

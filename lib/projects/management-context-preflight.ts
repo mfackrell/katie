@@ -309,7 +309,7 @@ async function preflightInitialSpecificationReview(p:Project,managementEvidence:
     };
     const execution=calls.filter(c=>authenticated(c,'execution')&&c.model===candidate.result?.provider+':'+candidate.result?.model)
         .sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)))[0];
-    if(!execution||!selectionRouting(calls.filter(c=>authenticated(c,'routing')),execution).length)
+    if(!execution||!selectionRouting(calls.filter(c=>authenticated(c,'routing')),execution,calls).length)
         throw Error('Initial specification review authenticated candidate receipts unavailable');
     initialSpecificationReviewRequest({mission,job:review},jobs);
     return true;
@@ -402,7 +402,7 @@ async function preflightSpecificationFollowup(p:Project,managementEvidence:unkno
     for(const job of completed){
         const executions=calls.filter(c=>c.job_id===job.id&&authenticated(c,'execution'));
         const sharing=completed.filter(j=>sharesSelection(j,job)).map(j=>j.id);
-        if(!executions.some(execution=>selectionRouting(calls.filter(c=>sharing.includes(String(c.job_id))&&authenticated(c,'routing')),execution).length))
+        if(!executions.some(execution=>selectionRouting(calls.filter(c=>sharing.includes(String(c.job_id))&&authenticated(c,'routing')),execution,calls.filter(c=>sharing.includes(String(c.job_id)))).length))
             throw Error('Specification follow-up authenticated source receipts unavailable');
     }
     // Constructing the shared request checks complete findings and the unchanged
