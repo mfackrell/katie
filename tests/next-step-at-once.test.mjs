@@ -90,7 +90,7 @@ test('a project that a pass brought further gets the next pass at once, and one 
 test('the route starts the next step through itself, in production only, with its own authorization, and never depends on it', async t => {
   quiet(t);
   const secret = 'x'.repeat(40), log = [], requests = []; let later, answer = async () => new Response(null, {status: 202});
-  environment(t, {CRON_SECRET: secret, VERCEL_ENV: 'production', PROJECT_RELEASE_PRODUCTION_ORIGIN: 'https://katie.example'});
+  environment(t, {CRON_SECRET: secret, VERCEL_ENV: 'production', PROJECT_RELEASE_PRODUCTION_ORIGIN: 'https://katie.example', PROJECT_PREVIEW_BYPASS_SECRET: 'pass'});
   const original = globalThis.fetch; globalThis.fetch = async (url, init) => { requests.push([url, init]); return answer(); }; t.after(() => { globalThis.fetch = original; });
   const {GET} = modules({
     'next/server': {NextResponse: Response, after: run => { later = run; }},
@@ -104,7 +104,7 @@ test('the route starts the next step through itself, in production only, with it
 
   assert.equal((await call('')).status, 200); assert.deepEqual(log.splice(0).sort(), ['batch', 'missions', 'recovery'], 'the schedule does everything that it did');
   assert.equal(requests.length, 2);
-  for (const [url, init] of requests.splice(0)) { assert.equal(url, 'https://katie.example/api/internal/missions/run?next=1'); assert.equal(init.headers.authorization, 'Bearer ' + secret); assert.equal(init.redirect, 'error', 'the authorization goes nowhere else'); }
+  for (const [url, init] of requests.splice(0)) { assert.equal(url, 'https://katie.example/api/internal/missions/run?next=1'); assert.equal(init.headers.authorization, 'Bearer ' + secret); assert.equal(init.redirect, 'error', 'the authorization goes nowhere else'); assert.equal(init.headers['x-vercel-protection-bypass'], 'pass', 'the sign-in of the hosting lets the server itself in'); }
 
   assert.equal((await call('?next=1')).status, 202); assert.deepEqual(log, [], 'it answers before it works');
   log.fault = true; await later(); assert.deepEqual(log.splice(0), ['passes', 'missions'], 'the project first, then what it started; no recovery, no reconciliation');
