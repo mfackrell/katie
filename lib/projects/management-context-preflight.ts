@@ -6,6 +6,7 @@ import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {DEFAULT_MISSION_INPUT_LIMIT,missionInputLimit} from '@/lib/missions/request-budget';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
 import {specificationFollowupStage} from '@/lib/missions/specification-followup-request';
+import {selectionRouting,sharesSelection} from '@/lib/missions/model-selection';
 import {completedSpecificationHandoff} from '@/lib/missions/completed-specification-handoff';
 import {initialDevelopmentScopeCommand} from './initial-development-scope';
 import {
@@ -308,7 +309,7 @@ async function preflightInitialSpecificationReview(p:Project,managementEvidence:
     };
     const execution=calls.filter(c=>authenticated(c,'execution')&&c.model===candidate.result?.provider+':'+candidate.result?.model)
         .sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)))[0];
-    if(!execution||!calls.some(c=>authenticated(c,'routing')&&c.lease===execution.lease&&String(c.created_at)<=String(execution.created_at)))
+    if(!execution||!selectionRouting(calls.filter(c=>authenticated(c,'routing')),execution).length)
         throw Error('Initial specification review authenticated candidate receipts unavailable');
     initialSpecificationReviewRequest({mission,job:review},jobs);
     return true;
@@ -400,8 +401,8 @@ async function preflightSpecificationFollowup(p:Project,managementEvidence:unkno
     };
     for(const job of completed){
         const executions=calls.filter(c=>c.job_id===job.id&&authenticated(c,'execution'));
-        if(!executions.some(execution=>calls.some(c=>c.job_id===job.id&&authenticated(c,'routing')
-            &&c.lease===execution.lease&&String(c.created_at)<=String(execution.created_at))))
+        const sharing=completed.filter(j=>sharesSelection(j,job)).map(j=>j.id);
+        if(!executions.some(execution=>selectionRouting(calls.filter(c=>sharing.includes(String(c.job_id))&&authenticated(c,'routing')),execution).length))
             throw Error('Specification follow-up authenticated source receipts unavailable');
     }
     // Constructing the shared request checks complete findings and the unchanged

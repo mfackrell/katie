@@ -13,6 +13,8 @@ import {researchRecoveryEvidence,movedPlanningEvidence} from './research-evidenc
 import {measureResult} from './review-length';
 import {gameFailedChecks} from './development-package-evidence';
 import {fittedPlanRequest} from './plan-revision';
+import {currentSpecification,SPECIFICATION_EDIT_INSTRUCTION} from './specification-edits';
+import {statementsOf} from '@/lib/projects/contract';
 import {missionOutputLimit,fitsMissionEnvelope,missionInputLimit,isPlanRevision} from './request-budget';
 import type {Assignment,Mission} from './types';
 
@@ -59,7 +61,7 @@ export function specificationFollowupStage(mission:Mission,jobs:Assignment[],exe
  const candidateEvidence={key:candidate.job_key,result:specificationCandidateEvidence(candidate.result!)};
  const claim={mission,job:target};
  const reading=(mission.project_evidence as {repositoryReading?:RepositoryReading}).repositoryReading,limit=missionInputLimit(claim);
- let instruction:string,input:string;
+ let instruction:string,input:string,edits=false;
  // A covered project's plan is revised until it is approved, so its request is fitted and never refused for its size.
  // The source of the repository gets the room that is left.
  const request=<T extends {projectEvidence:object}>(data:T,encoded:(value:T)=>string)=>{
@@ -73,6 +75,14 @@ export function specificationFollowupStage(mission:Mission,jobs:Assignment[],exe
    +'\nPreserve the complete saved candidate and resolve only actual independent findings against its original requirements. Resolve contractRef and stepsRef to their supplied full finalContract content. Return the complete expanded specification JSON, with every final and milestone contract, never reference-only serialization. Do not assert independent review passed; the existing reviewer evaluates the resulting full candidate.';
   input=request({objective:mission.objective,projectPhase:'specification',projectEvidence,
    assignment:target.instruction,candidate:candidateEvidence,priorReviewFindings:priorFindings},value=>JSON.stringify(encodeOperationalEvidence(value)));
+  // A covered project's writer returns the corrections of the reviewed version, never the whole text again.
+  if(isPlanRevision(mission)){
+   const corrected=request({objective:mission.objective,projectPhase:'specification',projectEvidence,assignment:target.instruction,
+    currentSpecification:currentSpecification(String(candidate.result!.text),true,statementsOf(mission.project_evidence)),priorReviewFindings:priorFindings},value=>JSON.stringify(encodeOperationalEvidence(value)));
+   const correcting=WORKER_BASE+specificationPhaseRule(mission.project_evidence)+'\n'+GAME_SPECIFICATION_FORMAT+'\nSaved responsibilities: '+agent.config.instructions
+    +'\n'+getObjectiveFirstInstruction()+'\n'+SPECIFICATION_EDIT_INSTRUCTION;
+   if(fitsMissionEnvelope(correcting,corrected,limit)){instruction=correcting;input=corrected;edits=true;}
+  }
  }else{
   const assessment=validateAssessment(projectReviewAssessment(mission.objective,'specification'),[
    {id:'turn-1',text:'Saved lead responsibilities: '+mission.team[0].config.instructions},{id:'latest-user',text:mission.objective}]);
@@ -83,6 +93,6 @@ export function specificationFollowupStage(mission:Mission,jobs:Assignment[],exe
    +'\nEvidence and candidate:\n'+JSON.stringify(encodeOperationalEvidence(value)));
  }
  if(!fitsMissionEnvelope(instruction,input,limit))throw Error('Saved specification correction evidence exceeds its existing envelope');
- return {target,candidate,review,request:{instruction,input,outputTokens:missionOutputLimit(claim,input),
+ return {target,candidate,review,request:{instruction,input,...(edits?{edits:true}:{}),outputTokens:missionOutputLimit(claim,input),
   stageTokens:target.role==='revise'?SPECIFICATION_STAGE_TOKENS.revision:SPECIFICATION_STAGE_TOKENS.review_again}};
 }

@@ -4,6 +4,7 @@ import {rpc,readMission} from '@/lib/missions/store';
 import {initialResearchReviewRequest,initialReviewCapacity,initialReviewCountRequest,staticResearchReviewEvidence} from '@/lib/missions/initial-review-request';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
 import {specificationFollowupStage} from '@/lib/missions/specification-followup-request';
+import {selectionRouting,sharesSelection} from '@/lib/missions/model-selection';
 import {withSavedReading} from '@/lib/missions/specification-reading';
 import {completedSpecificationHandoff} from '@/lib/missions/completed-specification-handoff';
 import {initialDevelopmentScopeCommand} from './initial-development-scope';
@@ -666,7 +667,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    if(error||!execution)throw Error('Retained specification authenticated execution receipt unavailable');
    const receipt=(execution.provider_receipt as {receipt:ManagementRow}).receipt;
    const reference={provider:String(receipt.provider),model:String(receipt.model)};
-   const routing=calls!.filter(c=>authenticated(c,'routing')&&c.lease===execution.lease&&String(c.created_at)<=String(execution.created_at));
+   const routing=selectionRouting(calls!.filter(c=>authenticated(c,'routing')),execution);
    if(!routing.length)throw Error('Retained specification routing reservation unavailable');
    const routingTokens=routing.reduce((sum,c)=>sum+Math.max(Number(c.reserved_tokens),Number(c.actual_tokens)),0);
    const counted=await countSpecification(retainedSpecificationCountRequest(request,reference.model),reference);
@@ -720,7 +721,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    const specificationRequest=followup?.request??(firstSpecification?initialSpecificationReviewRequest({mission:saved.mission,job:review},saved.jobs):null);
    const request=specificationRequest??initialResearchReviewRequest({mission:saved.mission,job:review},saved.jobs);
    const {data:rawCalls,error:callError}=await db.from('mission_calls')
-    .select('id,lease,created_at,status,reserved_tokens,actual_tokens,model,provider_receipt').eq('job_id',candidate.id);
+    .select('id,job_id,lease,created_at,status,reserved_tokens,actual_tokens,model,provider_receipt').in('job_id',saved.jobs.filter(j=>j.id===candidate.id||sharesSelection(j,candidate)).map(j=>j.id));
    const calls=rawCalls as ManagementRow[]|null;
    if(callError||!calls?.length)throw Error('Retained composition call evidence unavailable');
    const reference={provider:String(candidate.result.provider??''),model:String(candidate.result.model??'')};
@@ -734,11 +735,11 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
      &&c.model===String(receipt.provider)+':'+String(receipt.model)
      &&Number((receipt.usage as ManagementRow)?.total_tokens)===c.actual_tokens;
    };
-   const execution=calls.filter(c=>authenticated(c,'execution')&&c.model===reference.provider+':'+reference.model)
+   const execution=calls.filter(c=>c.job_id===candidate.id&&authenticated(c,'execution')&&c.model===reference.provider+':'+reference.model)
     .sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)))[0];
    if(!execution)
     throw Error('Retained composition provider receipt does not match sizing reference');
-   const routing=calls.filter(c=>authenticated(c,'routing')&&c.lease===execution.lease&&String(c.created_at)<=String(execution.created_at));
+   const routing=selectionRouting(calls.filter(c=>authenticated(c,'routing')),execution);
    if(!routing.length)throw Error('Retained lifecycle routing reservation unavailable');
    const routingTokens=routing.reduce((sum,c)=>sum+Math.max(Number(c.reserved_tokens),Number(c.actual_tokens)),0);
    const countBody=review.role==='revise'?retainedSpecificationCountRequest(request,reference.model):initialReviewCountRequest(request,reference.model);

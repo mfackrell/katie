@@ -329,3 +329,30 @@ test('the same database refusal of the same saved state is not bought again; cha
   assert.equal((await resume()).resumed, true);
   assert.equal((await project(db, ids.project)).status, 'running');
 });
+
+test('the ledger says which model an assignment keeps: the last one that worked, of its own text or its own review', async () => {
+  const db = await whole.fresh(), ids = await approved(db, {covered: true}), agent = ids.agents.developer;
+  const mission = await scalar(db, 'select gen_random_uuid() id'), jobs = {};
+  // Only the two tables that the function reads: rows of a specification, written as they are saved.
+  await db.query("set session_replication_role=replica");
+  await db.query(`insert into public.agent_missions(id,objective,team,status,project_id,project_kind,deadline)
+    values($1,'Write it.','[{}]','running',$2,'specification',now()+interval '1 hour')`, [mission, ids.project]);
+  for (const [key, role] of [['compose', 'compose'], ['review', 'review'], ['revision', 'revise'], ['review_again', 'review'], ['extra', 'work']])
+    jobs[key] = (await one(db, 'insert into public.mission_assignments(mission_id,job_key,role,agent_id,instruction) values($1,$2,$3,$4,$5) returning id', [mission, key, role, agent, 'Work.'])).id;
+  let minute = 0;
+  const call = (job, model, operation, status = 'completed', response = 'completed') => db.query(`insert into public.mission_calls(id,job_id,lease,model,reserved_tokens,actual_tokens,status,created_at,provider_receipt)
+    values(gen_random_uuid(),$1,gen_random_uuid(),$2,10,$3,$4,now()+$5*interval '1 minute',$6)`, [jobs[job], model, status === 'completed' ? 5 : null, status, ++minute,
+    status === 'completed' ? {version: 1, receipt: {operation, responseStatus: response}} : null]);
+  const kept = job => scalar(db, 'select public.mission_model_selection($1) m', [jobs[job]]);
+  assert.equal(await kept('compose'), null, 'nothing was chosen yet');
+  await call('compose', 'openai:chooser', 'routing'); assert.equal(await kept('compose'), null, 'a routing call is no selection');
+  await call('compose', 'openai:writer', 'execution');
+  assert.deepEqual([await kept('compose'), await kept('revision'), await kept('review'), await kept('extra')], ['openai:writer', 'openai:writer', null, null]);
+  await call('review', 'anthropic:reviewer', 'execution');
+  assert.deepEqual([await kept('review_again'), await kept('revision')], ['anthropic:reviewer', 'openai:writer'], 'the reviews and the texts are kept apart');
+  await call('revision', 'openai:writer', 'execution', 'uncertain'); assert.equal(await kept('revision'), null, 'a model that failed is chosen again');
+  await call('revision', 'grok:other', 'execution'); assert.equal(await kept('revision'), 'grok:other');
+  await call('revision', 'grok:other', 'execution', 'completed', 'incomplete'); assert.equal(await kept('revision'), 'grok:other', 'an answer that was cut off is no failure of the model');
+  await db.query('update public.agent_missions set project_id=null where id=$1', [mission]); assert.equal(await kept('compose'), null, 'only the assignments of a project keep one');
+  for (const role of ['anon', 'authenticated']) assert.equal(await scalar(db, "select has_function_privilege($1,'public.mission_model_selection(uuid)','execute') p", [role]), false);
+});
