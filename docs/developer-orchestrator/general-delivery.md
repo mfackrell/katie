@@ -466,6 +466,13 @@ Where usage is a record, a step of a project now states the effort, and has the 
   of such a step is twelve minutes instead of six (`20261222111100_a_step_has_time_to_think.sql`), a call that it reserves
   does not make it shorter, and `missionExecutionDeadline` ends the step two minutes before it. The scheduled route lives
   as long as that lease (`maxDuration` in `app/api/internal/missions/run/route.ts`).
+- **The next step starts at once.** When a step ends with progress, or a pass brings a project to another mission, phase or
+  milestone, the scheduled route calls itself (`?next=1`). That call answers at once and then runs the project passes that are
+  due and the mission steps that they started, with the leases, the claims, the three steps at a time and the limits of
+  before. An answer that did not have the required form is corrected at once (`correctAtOnce`,
+  `20270101110000_corrections_start_at_once.sql`). A step that failed, one that waits for something outside, a retry after a
+  provider or connection failure and every deliberate pause keep their time. The schedule still runs every minute and alone
+  does the recovery and the reconciliation: whatever the call does not reach starts with it.
 
 The result of a step names the effort it was asked for (`requestedExecutionEffort`), and the receipt of its call the
 tokens of the thought (`output_tokens_details.reasoning_tokens`).

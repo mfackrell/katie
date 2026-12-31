@@ -542,7 +542,14 @@ export async function executeClaim(claim:Claim,model=missionModel){
  }
  await commit(result);
 }
-export async function runMissionBatch(model=missionModel){
+// A step that has ended may make another one due: the next step of its mission, or the project's own. A failed one does not,
+// and one that waits for something outside or for a provider keeps its time.
+async function madeProgress(jobId:string){
+ const {data}=await getSupabaseAdminClient().from('mission_assignments').select('status,available_at').eq('id',jobId).maybeSingle<{status:string;available_at:string}>();
+ return data?.status==='completed'||data?.status==='queued'&&Date.parse(data.available_at)<=Date.now();
+}
+/** progressed is called as soon as a step has ended with progress, while the others of this pass go on. */
+export async function runMissionBatch(model=missionModel,progressed?:()=>Promise<unknown>){
  // Only this runtime understands the larger read-only audit envelope. The RPC
  // is fenced, preserves budgets/attempts and allows one matching recovery.
  try{await rpc('resume_compact_audit_comparison');await rpc('resume_saved_partial_audit_edits');await rpc('activate_saved_audit_contract_recovery');await rpc('activate_saved_audit_effort_recovery');await rpc('activate_saved_audit_corrections');await rpc('activate_saved_audit_completion');await rpc('resume_repository_review_context');}
@@ -574,6 +581,11 @@ export async function runMissionBatch(model=missionModel){
   claims.push(claim);
  }
  const steps=claims.map(async claim=>{
+  const outcome=await step(claim);
+  if(progressed)await madeProgress(claim.job.id).then(due=>due?progressed():undefined).catch(error=>console.error('[Missions] The next step waits for the schedule',error instanceof Error?error.message:'unknown'));
+  return outcome;
+ });
+ async function step(claim:Claim){
   try{await executeClaim(claim,model);return {jobId:claim.job.id,status:'processed'};}
   catch(error){
    if(error instanceof ManagementCommandRejection){
@@ -632,14 +644,16 @@ export async function runMissionBatch(model=missionModel){
    const status=acceptedRun||partial.startCapacityUnavailable===true?'waiting_external':retry?'queued':'failed';
    // Findings and numbers belong to the draft they were made for. Another draft does not inherit them, and a draft that waits keeps all of its record.
    const sameDraft=partial.rejectedSpecification===undefined||partial.rejectedSpecification===claim.job.result?.rejectedSpecification;
-   const saved:Record<string,unknown>={...(sameDraft&&claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?Object.fromEntries(Object.entries(claim.job.result??{}).filter(([key])=>status==='waiting_external'||['rejectedSpecification','specificationValidationFeedback','specificationCharacters','startCapacity'].includes(key))):{}),...(claim.job.role==='review'&&claim.job.result?.sourceChecks?{sourceChecks:claim.job.result.sourceChecks}:{}),...(claim.job.result?.savedCompositionReturned===true?{savedCompositionReturned:true}:{}),...partial,...(checkpointFailed?{checkpointFailed:true,specificationCheckpointError:specificationCheckpointError??'Provider response archival failed before settlement'}:{})};
+   // The answer itself was wrong, not the way to it: its correction starts at once. Everything else is tried again after a while.
+   const correction=status==='queued'&&!transientProvider&&!transientTransport&&(invalidSpecification||invalidContract||recoverableEdits||truncatedGameSpecification);
+   const saved:Record<string,unknown>={...(correction?{correctAtOnce:true}:{}),...(sameDraft&&claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?Object.fromEntries(Object.entries(claim.job.result??{}).filter(([key])=>status==='waiting_external'||['rejectedSpecification','specificationValidationFeedback','specificationCharacters','startCapacity'].includes(key))):{}),...(claim.job.role==='review'&&claim.job.result?.sourceChecks?{sourceChecks:claim.job.result.sourceChecks}:{}),...(claim.job.result?.savedCompositionReturned===true?{savedCompositionReturned:true}:{}),...partial,...(checkpointFailed?{checkpointFailed:true,specificationCheckpointError:specificationCheckpointError??'Provider response archival failed before settlement'}:{})};
    // The last saved draft lacks only room. The stop names that first, with its numbers, and another cause after them. The
    // next version of a covered project's plan starts from that draft, whichever of the two ended this attempt.
    const capacity=status==='failed'?saved.startCapacity as StartCapacity|undefined:undefined,stopped=capacity!==undefined&&!capacity.fits;
    const stopDetail=stopped?piece(startCapacityDetail(capacity)+(partial.startCapacity===undefined?' Last attempt: '+detail:''),0,600):detail;
    await rpc('commit_mission_work',{p_id:claim.job.id,p_lease:claim.job.lease,p_result:{...saved,detail:stopDetail,diagnostic},p_children:[],p_status:status,p_mission_status:status==='failed'?'blocked':null,p_final:null});
    return {jobId:claim.job.id,status:status==='queued'?'retrying':status==='failed'?'blocked':'waiting'};}
- });
+ }
  // The pass ends when every step has ended, also when the failure of one of them could not be saved.
  await Promise.allSettled(steps);
  const outcomes=await Promise.all(steps);
