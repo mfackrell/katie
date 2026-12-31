@@ -1,0 +1,223 @@
+.checkers-page {
+  min-height: 100%;
+  width: 100%;
+  display: grid;
+  gap: 0.75rem;
+  align-content: start;
+  justify-items: center;
+  padding: max(0.75rem, env(safe-area-inset-top)) 1rem max(0.6rem, env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  grid-template-rows: auto auto auto auto auto;
+  overflow: auto;
+}
+
+.checkers-page > * {
+  max-width: min(100%, 27rem);
+  margin-inline: auto;
+}
+
+.checkers-page h1 {
+  margin: 0;
+  text-align: center;
+}
+
+.checkers-mode-controls {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  justify-content: center;
+  width: 100%;
+}
+
+.checkers-mode-controls button,
+#new-game,
+#checkers-board button,
+.checkers-ai-model-row select {
+  font: inherit;
+}
+
+.checkers-mode-controls button,
+#new-game {
+  flex: 1 1 9rem;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid currentColor;
+  border-radius: 0.5rem;
+  background: Canvas;
+}
+
+.checkers-mode-controls button.active {
+  font-weight: 700;
+}
+
+#status {
+  margin: 0;
+  min-height: 1.5em;
+}
+
+.checkers-ai-model-row {
+  display: grid;
+  gap: 0.35rem;
+  width: 100%;
+}
+
+.checkers-ai-model-row label {
+  text-align: center;
+}
+
+.checkers-ai-model-row select {
+  width: 100%;
+  min-width: 44px;
+  min-height: 44px;
+  height: 44px;
+  padding: 0.35rem 0.5rem;
+  line-height: 1.2;
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+  border-radius: 0.35rem;
+  background: Canvas;
+}
+
+.checkers-ai-thinking {
+  margin: 0;
+  min-height: 1.25em;
+  opacity: 0.85;
+}
+
+.checkers-ai-notice {
+  margin: 0;
+  min-height: 1.25em;
+  color: #1f0a10;
+  background: #ffd7e0;
+  border: 1px solid #7f1530;
+  border-radius: 0.4rem;
+  padding: 0.35rem 0.6rem;
+  text-align: center;
+}
+
+#checkers-board {
+  width: min(96vw, 30rem);
+  min-width: 352px;
+  aspect-ratio: 1;
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  grid-template-rows: repeat(8, 1fr);
+  border: 2px solid #2f2f2f;
+  border-radius: 0.5rem;
+  overflow: hidden;
+  align-self: start;
+  box-sizing: border-box;
+}
+
+.checker-cell {
+  width: 100%;
+  height: 100%;
+  min-width: 44px;
+  min-height: 44px;
+  border: 1px solid #3a3a3a;
+  padding: 0;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  font-size: clamp(0.9rem, 2.9vmin, 1.35rem);
+  font-weight: 700;
+  line-height: 1;
+}
+
+.checker-cell.light {
+  background: #f1ead8;
+  color: #2f2210;
+}
+
+.checker-cell.dark {
+  background: #5a3418;
+  color: #fdf6e4;
+}
+
+.checker-cell.empty {
+  color: transparent;
+}
+
+.checker-cell.occupied[data-piece='r'],
+.checker-cell.occupied[data-piece='R'] {
+  color: #ffe2e2;
+  text-shadow: 0 0 0 #6d0202;
+}
+
+.checker-cell.occupied[data-piece='b'],
+.checker-cell.occupied[data-piece='B'] {
+  color: #ecf2ff;
+  text-shadow: 0 0 0 #020817;
+}
+
+.checker-cell.selected {
+  box-shadow: inset 0 0 0 3px #eab308;
+}
+
+.checker-cell.can-move {
+  box-shadow: inset 0 0 0 3px #22c55e;
+}
+
+.checker-cell.can-land {
+  box-shadow: inset 0 0 0 3px #3b82f6;
+}
+
+@media (prefers-color-scheme: dark) {
+  .checkers-ai-notice {
+    color: #ffe7ec;
+    background: #5a0f20;
+    border-color: #f3a4b8;
+  }
+
+  #checkers-board {
+    border-color: #d4d4d8;
+  }
+
+  .checker-cell.light {
+    background: #eadfc8;
+    color: #1f1608;
+  }
+
+  .checker-cell.dark {
+    background: #4a2b14;
+    color: #fff7ea;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .checkers-page {
+    padding-top: max(0.5rem, env(safe-area-inset-top));
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+    gap: 0.35rem;
+  }
+
+  .checkers-page > * {
+    max-width: min(100%, 24rem);
+  }
+
+  #checkers-board {
+    width: min(58vh, 17rem);
+  }
+
+  .checkers-ai-model-row {
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .checkers-ai-model-row label {
+    text-align: left;
+    white-space: nowrap;
+  }
+}
+
+@media (min-width: 900px) {
+  .checkers-mode-controls button,
+  #new-game,
+  .checkers-ai-model-row select,
+  .checker-cell {
+    min-width: 24px;
+    min-height: 24px;
+  }
+}
