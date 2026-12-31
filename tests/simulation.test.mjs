@@ -66,6 +66,13 @@ test('a check that finds everything right proves nothing and is refused',async()
  const {problems}=await checkedPlan(half,counter());assert.match(problems.join(),/nothing about: browser\./);
 });
 
+test('a check may answer with 1 and 0; any other form is named with its entry',async()=>{
+ const numbers=counterCheck+';const own=check;check=s=>own(s).map(r=>({...r,ok:r.ok?1:0}))';
+ assert.deepEqual((await checkedPlan(numbers,counter())).record.checked,['model','browser']);
+ const words='function check(s){return [{scenario:"model",ok:1},{scenario:"browser",ok:"yes"}]}';
+ assert.match((await checkedPlan(words,counter())).problems.join(),/ok:true or false,problem\}\]; entry 2 is \{"scenario":"browser","ok":"yes"\}/);
+});
+
 test('any project can compute what a computation decides; without a game nothing has to be',async()=>{
  const order=total=>JSON.stringify({milestones:[],finalContract:{path:'/order',scenarios:[{name:'discount',steps:[{action:'fill',selector:'#quantity',value:'12'},{action:'expectText',selector:'#total',value:total}]}]},definitionOfDone:{live:[]}});
  const program='function check(s){return s.finalContract.scenarios.map(({name,steps})=>{const cents=Number(steps[0].value)*250,total=((steps[0].value>=10?cents*0.9:cents)/100).toFixed(2);return {scenario:name,ok:steps[1].value===total,problem:"the total is "+total}})}';

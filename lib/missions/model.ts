@@ -193,13 +193,15 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
  let context:unknown[]=[{role:'user',content:input}];
  let text='',simulationProgram:string|undefined,simulationRuns=0;
  const calculationDeadline=Math.min(executionDeadline,Date.now()+180_000);
+ // The answer itself keeps the time that its call can need.
+ const canSimulate=()=>tools==='simulate'&&simulationRuns<SIMULATION_LIMIT.runs&&executionDeadline-Date.now()>300_000;
+ let simulatorAvailable=canSimulate();
+ // One wording for the whole conversation: what comes before its first changed character is read from the provider's cache.
+ const simulatorPhase=tools!=='simulate'?'':simulatorAvailable?`\nAt most ${SIMULATION_LIMIT.runs} runs of run_simulation are possible; every answer says how many are left.`:'\nNo run of run_simulation is possible. Return the complete answer now.';
  for(let turn=0;turn<(tools==='calculate'?4:tools==='simulate'?SIMULATION_LIMIT.runs+2:1);turn++){
   if(tools==='calculate'&&Date.now()>calculationDeadline-10_000)throw Error('Calculation execution time allowance exhausted');
   const callId=randomUUID();
   const calculatorAvailable=tools==='calculate'&&turn<3&&calculations.length<8;
-  // The answer itself keeps the time that its call can need.
-  const simulatorAvailable=tools==='simulate'&&simulationRuns<SIMULATION_LIMIT.runs&&executionDeadline-Date.now()>300_000;
-  const simulatorPhase=tools!=='simulate'?'':simulatorAvailable?`\nUp to ${SIMULATION_LIMIT.runs-simulationRuns} more runs of run_simulation are possible.`:'\nNo further run of run_simulation is possible. Return the complete answer now.';
   const calculatorPhase=tools!=='calculate'?'':'\nUse the calculator whenever the assignment needs arithmetic; for qualitative analysis without arithmetic, return the complete analysis directly without a tool call. Return the COMPLETE assigned analysis as explanatory prose and tables when ready. Do not emit tool arguments as your final answer. '+(calculatorAvailable?`Request useful independent calculations together. At most ${8-calculations.length} additional calculator calls are available across ${3-turn} remaining tool turns; finish as soon as you have the needed results.`:'The calculator phase is finished. No tools remain; finish using the returned results and state any remaining limitation.');
   // The JSON-object transport must be named in the input itself; jsonObjectInput guarantees it.
   const request=jsonObjectInput({...(ordinary?{service_tier:'default'}:{}),model:selectedModel,instructions:instruction+(gameSpecification&&!specificationPatch&&!specificationEdits&&drafting?GAME_SPECIFICATION_EXECUTION_RULES:'')+calculatorPhase+simulatorPhase+(tools==='research'?'\nUse live web search for this assignment and cite consulted primary pages with native inline URL citations. Use at most four native web calls. If the first query returns no results, broaden the query before concluding that research is unavailable. Return source-supported findings and explicitly identify gaps; do not substitute remembered URLs or claim uncited research.':'')+(gameSpecification&&specificationV2&&!specificationPatch&&drafting?'\n'+COMPACT_GAME_INSTRUCTION:''),input:context,max_output_tokens:outputTokens,store:false,executionEffort:targetedPatch?'low' as const:deliverableEnvelope?'medium' as const:undefined,...(thinking?{reasoning:{effort}}:{}),
@@ -323,18 +325,20 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
    for(const item of output){for(const block of (Array.isArray(item.content)?item.content:[]) as Array<Record<string,unknown>>){for(const a of (Array.isArray(block.annotations)?block.annotations:[]) as Array<Record<string,unknown>>){if(a.type==='url_citation'&&typeof a.url==='string'&&/^https?:\/\//.test(a.url))sources.push({url:a.url,title:String(a.title??'')});}}}
    const calls=output.filter(x=>x.type==='function_call');
    if(calls.length&&tools==='simulate'){
-    const answers:unknown[]=[];
+    const answers:Array<{call_id:string;answer:Record<string,unknown>}>=[];
     for(const c of calls){
      if(c.name!=='run_simulation'||typeof c.arguments!=='string'||typeof c.call_id!=='string')throw Error('Invalid tool request');
-     let answer:unknown={error:'No further run is possible. Return the complete answer now.'};
+     let answer:Record<string,unknown>={error:'This run was not possible.'};
      if(simulatorAvailable&&simulationRuns<SIMULATION_LIMIT.runs){
       simulationRuns++;const run=await simulate(c.arguments,specification);
       if(run.program)simulationProgram=run.program;
       answer=run.answer;
      }
-     answers.push({type:'function_call_output',call_id:c.call_id,output:JSON.stringify(answer)});
+     answers.push({call_id:c.call_id,answer});
     }
-    context=[...context,...output,...answers];continue;
+    simulatorAvailable=canSimulate();
+    const left=simulatorAvailable?SIMULATION_LIMIT.runs-simulationRuns:0;
+    context=[...context,...output,...answers.map(({call_id,answer})=>({type:'function_call_output',call_id,output:JSON.stringify({...answer,runsLeft:left,...(left?{}:{next:'No further run is possible. Return the complete answer now.'})})}))];continue;
    }
    if(calls.length){
     if(!calculatorAvailable)throw Error('Unpermitted calculator request');

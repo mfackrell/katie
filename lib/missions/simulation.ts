@@ -103,8 +103,12 @@ type Verdicts=Array<{scenario:string;ok:boolean;problem?:string}>;
 function verdicts(run:SimulationRun):Verdicts{
  if(run.error)throw Error(run.error);
  let value:unknown;try{value=JSON.parse(run.value??'');}catch{throw Error('check(specification) must return a list');}
- if(!Array.isArray(value)||!value.every(v=>isRow(v)&&typeof v.scenario==='string'&&typeof v.ok==='boolean'))throw Error('check(specification) must return [{scenario,ok,problem}]');
- return value as Verdicts;
+ if(!Array.isArray(value))throw Error('check(specification) must return a list of {scenario,ok,problem}');
+ return value.map((v,index)=>{
+  const ok=!isRow(v)?undefined:v.ok===1?true:v.ok===0?false:v.ok;
+  if(!isRow(v)||typeof v.scenario!=='string'||typeof ok!=='boolean')throw Error(`check(specification) must return [{scenario:its id or name,ok:true or false,problem}]; entry ${index+1} is ${String(JSON.stringify(v)).slice(0,200)}`);
+  return {scenario:v.scenario,ok,...(typeof v.problem==='string'?{problem:v.problem}:{})};
+ });
 }
 /**
  * Runs the writer's check on exactly the plan it hands over. The problems go back to the writer; a plan without any goes to
