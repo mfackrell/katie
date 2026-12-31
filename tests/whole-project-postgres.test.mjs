@@ -356,3 +356,22 @@ test('the ledger says which model an assignment keeps: the last one that worked,
   await db.query('update public.agent_missions set project_id=null where id=$1', [mission]); assert.equal(await kept('compose'), null, 'only the assignments of a project keep one');
   for (const role of ['anon', 'authenticated']) assert.equal(await scalar(db, "select has_function_privilege($1,'public.mission_model_selection(uuid)','execute') p", [role]), false);
 });
+
+test('a correction is due at once, everything else that goes back to the queue after a minute, and each only for the holder of the lease', async () => {
+  const db = await whole.fresh(), ids = await approved(db, {covered: true}), agent = ids.agents.developer;
+  const mission = await scalar(db, 'select gen_random_uuid() id');
+  await db.query("set session_replication_role=replica");
+  await db.query(`insert into public.agent_missions(id,objective,team,status,project_id,project_kind,deadline) values($1,'Write it.','[{}]','running',$2,'specification',now()+interval '1 hour')`, [mission, ids.project]);
+  await db.query('update public.work_projects set active_mission_id=$2 where id=$1', [ids.project, mission]);
+  const back = async (key, status, result) => {
+    const job = await one(db, `insert into public.mission_assignments(mission_id,job_key,role,agent_id,instruction,status,attempts,lease,lease_until)
+      values($1,$2,'compose',$3,'Work.','running',1,gen_random_uuid(),now()+interval '5 minutes') returning id,lease`, [mission, key, agent]);
+    const commit = lease => scalar(db, 'select public.commit_mission_work($1,$2,$3,$4,$5,null,null) ok', [job.id, lease, JSON.stringify(result), '[]', status]);
+    assert.equal(await commit(ids.project), false, 'another lease changes nothing');
+    assert.equal(await commit(job.lease), true);
+    return one(db, "select status,attempts,available_at<=now() due,available_at-updated_at=interval '1 minute' as minute from public.mission_assignments where id=$1", [job.id]);
+  };
+  assert.deepEqual(await back('form', 'queued', {detail: 'Form.', correctAtOnce: true}), {status: 'queued', attempts: 1, due: true, minute: false});
+  assert.deepEqual(await back('provider', 'queued', {detail: 'Overloaded.'}), {status: 'queued', attempts: 1, due: false, minute: true});
+  assert.deepEqual(await back('outside', 'waiting_external', {detail: 'Runs.', correctAtOnce: true}), {status: 'waiting_external', attempts: 1, due: false, minute: true});
+});

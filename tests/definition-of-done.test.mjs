@@ -5,12 +5,12 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {chromium as playwright} from 'playwright-core';
 import chromium from '@sparticuz/chromium';
-import {validateLiveScenarios} from '../scripts/project-live-contract.mjs';
+import {LIMIT, validateLiveScenarios} from '../scripts/project-live-contract.mjs';
 import {runLiveScenario} from '../scripts/project-live-scenarios.mjs';
 import {contracts, intake, requests, ticTacToe} from './fixtures/definitions/projects.mjs';
 import {modules} from './helpers/load-project-modules.mjs';
 
-const {ownerStatements, validateDefinition} = modules()('@/lib/projects/definition-of-done');
+const {ownerStatements, validateDefinition, DEFINITION_RULE} = modules()('@/lib/projects/definition-of-done');
 const click = {action: 'click', selector: '#go'}, reads = {action: 'expectText', selector: '#out', value: 'Saved'};
 const live = (steps, more = {}) => ({name: 'use', signedIn: false, steps, ...more});
 
@@ -204,4 +204,10 @@ test('What a dead browser left on the server is cleared before the next one star
   assert.deepEqual(clearDeadBrowsers(directory).sort(),['core.chromium.41','playwright-artifacts-old','playwright_chromiumdev_profile-old']);
   assert.deepEqual(readdirSync(directory).sort(),['chromium','corelib.so','fonts','playwright_chromiumdev_profile-now']);
  }finally{rmSync(directory,{recursive:true,force:true});}
+});
+
+test('the writer of a plan is told the limits its live checks are measured against', () => {
+ assert.ok(DEFINITION_RULE.includes(`clickAny(selectors: 1 to ${LIMIT.selectors},`));
+ assert.ok(DEFINITION_RULE.includes(`max is 1 to ${LIMIT.repeat};`));
+ assert.ok(DEFINITION_RULE.includes(`At most ${LIMIT.scenarios} live checks of 170 seconds and ${LIMIT.steps} written steps each`));
 });

@@ -262,8 +262,8 @@ test('a start that did not fit is measured by this server, and only the database
 
 test('every scheduler pass offers the standing resume, after the delivery upkeep, and a failure never stops the batch', () => {
   const worker = readFileSync(new URL('../lib/projects/worker.ts', import.meta.url), 'utf8');
-  const batch = worker.slice(worker.indexOf('export async function runProjectBatch()'));
-  const maintenance = batch.slice(batch.indexOf('const maintenance=(async()=>{'), batch.indexOf('})();try {'));
+  const batch = worker.slice(worker.indexOf('export async function runProjectBatch('));
+  const maintenance = batch.slice(batch.indexOf('const maintenance=(async()=>{'), batch.indexOf('})();'));
   const upkeep = maintenance.indexOf('await Promise.resolve().then(maintainDeliveryAuthorizations)');
   const resume = maintenance.indexOf('await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb,');
   assert.ok(upkeep > 0 && resume > upkeep, 'the resume follows the delivery upkeep inside the maintenance sequence');
@@ -272,7 +272,7 @@ test('every scheduler pass offers the standing resume, after the delivery upkeep
     'the measurement is the production evidence assembler for the failed assignment of that manager: no model call, no chosen limit');
   assert.match(maintenance.slice(resume), /\.then\(rounds=>\{[^}]*console\.info\('\[Projects\] Standing retry started'[\s\S]*?\.catch\(error=>\{console\.error\('\[Projects\] Standing management retry failed'/,
     'each round is logged; a failure is logged and swallowed');
-  assert.match(batch, /finally \{await maintenance;await release;\}/, 'the pass waits for its maintenance');
+  assert.match(batch, /finally\{await maintenance;await release;\}/, 'the pass waits for its maintenance');
 });
 
 

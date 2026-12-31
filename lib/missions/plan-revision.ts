@@ -46,6 +46,17 @@ export function planValidation(text:string,game:boolean,statements:string[]|null
   return null;
  }catch(error){return error instanceof Error?piece(error.message,0,2000):'Invalid JSON';}
 }
+/** What a game's plan leaves open for its owner: its blocking questions, and those about a rule it could not settle. A question
+ * that the owner was asked already is left out, so its writer has to work with the answer. */
+export function ownerQuestion(text:string,ownerWords:string){
+ let rules:Row|undefined;
+ try{rules=((parseJSON(text) as Row|null)?.game as Row|undefined)?.rules as Row|undefined;}catch{return null;}
+ const rows=(value:unknown)=>(Array.isArray(value)?value:[]).filter((r):r is Row=>Boolean(r)&&typeof r==='object');
+ const unsettled=new Set(rows(rules?.rules).filter(r=>r.status==='unresolved').map(r=>r.id)),flat=(value:string)=>value.replace(/\s+/g,' ').trim(),said=flat(ownerWords);
+ const open=rows(rules?.unknowns).filter(u=>u.status==='open'&&typeof u.question==='string'&&u.question.trim()&&(u.blocking===true||Array.isArray(u.ruleIds)&&u.ruleIds.some(id=>unsettled.has(id))));
+ const questions=[...new Set(open.map(u=>flat(String(u.question))))].filter(q=>!said.includes(q)).slice(0,4);
+ return questions.length?{question:piece(questions.join('\n'),0,1200),missingFact:'A decision that only the owner can make',essential:true}:null;
+}
 /** A version of the plan, valid or not. An apology or a cut-off answer is none. */
 export const isPlanVersion=(text:unknown)=>{try{return Array.isArray((parseJSON(String(text)) as Row|null)?.milestones);}catch{return false;}};
 

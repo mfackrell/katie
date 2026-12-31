@@ -162,7 +162,7 @@ async function advance(p: Project) {
             } | undefined;
             if (essential && !p.approved_hash) {
                 const question=essential.question ?? 'A concrete project decision is required before continuing.';
-                await finish('input', { detail:question, impediment:projectImpediment(p,question,['Examined the independent review and its essential missing fact.'],question) });
+                await finish('input', { detail:question, impediment:projectImpediment(p,question,['Examined the saved work and the decision it needs.'],question) });
                 return;
             }
             // Verification infrastructure failures must not spend another coding
@@ -636,7 +636,34 @@ async function reconcileBlockedInfrastructureProjects(){
     }
     return false;
 }
-export async function runProjectBatch() {
+const PASSES=8;
+/** The passes of the projects that are due now. A project that one of them brought further gets the next one at once; one that
+ * waits keeps its place in the schedule. */
+export async function runProjectPasses(){
+ const seen=new Set<string>();let claimed=0,progressed=false;
+ for(let pass=0;pass<PASSES;pass++){
+  const {project,...outcome}=await projectPass();
+  if(!project)return {claimed,progressed};
+  claimed+=outcome.claimed;progressed=progressed||outcome.progressed;
+  if(!outcome.progressed&&seen.has(project))break;
+  seen.add(project);
+ }
+ return {claimed,progressed};
+}
+async function projectPass():Promise<{claimed:number;status?:string;project?:string;progressed:boolean}>{
+ const p=await projectRpc<Project|null>('claim_work_project');
+ if(!p)return {claimed:0,progressed:false};
+ const outcome=await claimedPass(p);
+ return {...outcome,project:p.id,progressed:outcome.status==='processed'&&await broughtFurther(p)};
+}
+// Another mission, phase or milestone than before the pass. What cannot be read waits for the schedule.
+async function broughtFurther(p:Project){
+ try{
+  const {data}=await getSupabaseAdminClient().from('work_projects').select('status,phase,active_mission_id,milestone_index').eq('id',p.id).maybeSingle<Project>();
+  return data?.status==='running'&&(['phase','active_mission_id','milestone_index'] as const).some(key=>(data[key]??null)!==(p[key]??null));
+ }catch{return false;}
+}
+export async function runProjectBatch(progressed?:()=>Promise<unknown>) {
  // Release phase of projects whose development was accepted: one bounded step per tick, alongside mission work.
  const release=runProjectRelease(Date.now()).catch(error=>{console.error('[Projects] Release phase failed',error instanceof Error?error.message:'Unknown failure');});
  // Limit maintenance fan-out to two DB-using operations at a time; retain
@@ -662,8 +689,15 @@ export async function runProjectBatch() {
         (message,detail)=>console.warn('[Projects] '+message,detail),measureStoppedStart))
       .then(rounds=>{for(const round of rounds)console.info('[Projects] Standing retry started',{project:round.projectId,kind:round.kind,manager:round.managerId,round:round.round});})
       .catch(error=>{console.error('[Projects] Standing management retry failed',error instanceof Error?error.message:'Unknown failure');});
- })();try { const p = await projectRpc<Project | null>('claim_work_project'); if (!p)
-    return { claimed: 0 }; try {
+ })();
+ try{
+  const {project,progressed:further,...outcome}=await projectPass();void project;
+  if(further)await progressed?.();
+  return outcome;
+ }finally{await maintenance;await release;}
+}
+async function claimedPass(p:Project):Promise<{claimed:number;status:string}>{
+ try {
     await advance(p);
     return { claimed: 1, status: 'processed' };
 }
@@ -679,6 +713,6 @@ catch (error) {
     console.error('[Projects]', { project: p.id, detail });
     await projectRpc('finish_work_project', { p_id: p.id, p_lease: p.lease, p_action: 'error', p_data: { detail, impediment:projectImpediment(p,detail) } });
     return { claimed: 1, status: 'error_recorded' };
-} } finally {await maintenance;await release;} }
+} }
 
 

@@ -18,6 +18,8 @@ const orderRules = readdirSync(dir).filter(file => file.endsWith('.sql')).sort()
 const replaced = readdirSync(dir).filter(file => file.endsWith('.sql')).sort().map(read).filter(text => text.includes('that another one has replaced is over')).at(-1);
 // What the pause between two versions counts (a later migration of the function that makes it).
 const spacing = readdirSync(dir).filter(file => file.endsWith('_plan_pause_counts_repetitions.sql')).map(read).at(-1);
+// The owner's answer continues the plan (a later migration of the owner's controls).
+const answered = readdirSync(dir).filter(file => file.endsWith('_owner_answer_continues_the_plan.sql')).map(read).at(-1);
 const ledger = readFileSync(new URL('./fixtures/usage-never-stops-release.sql', import.meta.url), 'utf8');
 // The release's answer for every project that is no benchmark of its own; its fixture leaves the function out.
 const ASSESSMENT = "create or replace function public.benchmark_project_assessment_cap(p_project uuid) returns integer language sql stable set search_path to 'public' as 'select 120000'";
@@ -201,6 +203,37 @@ test('a question that only the owner can answer reaches the owner, and nothing s
     await stored(db, "update public.work_projects set status='awaiting_input' where id=$1", [ids.project]); await elapse(db, ids.project, 600);
     assert.equal(await resume(db, ids.project), null);
   }
+});
+
+test('the answer of the owner continues the plan from its saved version, with the question it answers and without new research', async () => {
+  const say = (db, ids, text) => scalar(db, "select public.control_work_project(id,actor_id,chat_id,'answer',$2) r from public.work_projects where id=$1", [ids.project, text]);
+  const asked = async (more = {}) => {
+    const {db, ids} = await scenario(); await db.query(answered); await db.query(answered);
+    const mission = await ended(db, ids, {jobs: [['compose', 'compose', 'completed', {rejectedSpecification: plan(1), clarification: question.clarification}], ['review', 'review', 'queued', null, ['compose']]]});
+    if (more.research !== false) await stored(db, "update public.project_runs set outcome='{}' where mission_id=$1", [ids.research]);
+    assert.deepEqual([(await tick(db)).action, (await run(db, mission)).outcome], ['lifecycle', null], 'nobody else is asked');
+    const claim = await scalar(db, 'select public.claim_work_project() c');
+    assert.equal(await scalar(db, 'select public.finish_work_project($1,$2,$3,$4) f', [claim.id, claim.lease, 'input', JSON.stringify({detail: question.clarification.question})]), true);
+    const p = await project(db, ids.project); assert.deepEqual([p.status, p.detail], ['awaiting_input', question.clarification.question]);
+    assert.equal(await scalar(db, 'select public.claim_work_project() c'), null, 'nothing runs while it waits');
+    return {db, ids, mission};
+  };
+  const {db, ids, mission} = await asked(), before = await scalar(db, 'select jsonb_agg(to_jsonb(j) order by id) j from public.mission_assignments j where mission_id=$1', [mission]);
+  await say(db, ids, 'The page /board.');
+  let p = await project(db, ids.project);
+  assert.deepEqual([p.status, p.phase, p.active_mission_id], ['running', 'specification', null]);
+  assert.ok(p.clarifications.endsWith('\nQUESTION TO THE OWNER: Which page shows the board?\nUSER CLARIFICATION: The page /board.'));
+  const {outcome} = await run(db, mission); assert.deepEqual([outcome.superseded, outcome.reason, 'nextPlanAt' in outcome], [true, 'owner_answer', false]);
+  assert.deepEqual((await run(db, ids.research)).outcome, {}, 'the research counts as before');
+  assert.deepEqual(await scalar(db, 'select jsonb_agg(to_jsonb(j) order by id) j from public.mission_assignments j where mission_id=$1', [mission]), before, 'the saved version stays as it is');
+  // The standing authorization binds the organization to the owner's new words; its own suites cover that.
+  await stored(db, "update public.project_organization_authority a set objective_hash=encode(sha256(convert_to(p.objective||p.clarifications,'UTF8')),'hex') from public.work_projects p where p.id=a.project_id and p.id=$1", [ids.project]);
+  assert.equal((await tick(db)).action, 'wait', 'the Project Director plans for the new words first, as after everything the owner says');
+  p = await project(db, ids.project); assert.equal((await one(db, 'select project_kind from public.agent_missions where id=$1', [p.active_mission_id])).project_kind, 'management');
+  await assert.rejects(say(db, ids, 'Again.'), /unavailable/, 'there is no question any more');
+
+  const early = await asked({research: false}); await say(early.db, early.ids, 'The page /board.');
+  assert.equal((await project(early.db, early.ids.project)).phase, 'research', 'without reviewed research it is still the research');
 });
 
 test('a plan mission that ended in another way continues too, and a reviewed plan without a valid form is corrected', async () => {

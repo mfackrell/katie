@@ -86,6 +86,8 @@ function applyEdit(plan:Row,{op,path,value}:z.infer<typeof answerSchema>['edits'
  }
  const filled=Array.isArray(target)?target.length>0:isRow(target)&&Object.keys(target).length>0;
  if(WHOLE.has(path)&&filled)throw Error('a whole part of the specification cannot be replaced; name the entries that change inside it');
+ // A complete new entry under the id that it is named by is an addition.
+ if(key===null&&Array.isArray(container)&&typeof last==='object'&&isRow(value)&&value[last.key]===last.value){container.push(value);return;}
  if(key===null&&(!isRow(container)||typeof last!=='string'))throw Error('nothing stands at this path');
  (container as Record<string|number,unknown>)[key??last as string]=value;
 }
@@ -114,6 +116,6 @@ export function currentSpecification(text:string,game:boolean,statements:string[
 }
 
 export const SPECIFICATION_EDIT_INSTRUCTION=`TARGETED CORRECTIONS (this supersedes every instruction to write, repeat or return a complete specification): currentSpecification.specification is the saved version. Return ONLY JSON {"edits":[{"op":"set"|"add"|"remove","path":"...","value":...}]}, at most ${MAX_EDITS} edits. An empty list says that this version already answers everything below. The application applies them in their order, validates the complete result and sends it to a fresh independent review.
-path names a place in that specification: game.rules.rules[id=r-one].status, game.acceptance.scenarios[id=m-one].steps[2].expectedState, definitionOfDone.live[name="Full game"].steps, requirements[3]. An entry of a list is named by its id, its name, or its index from 0; earlier edits move the indexes after them. "set" replaces the value there or writes a field that is missing. "add" appends value to the list at path, or puts it before the entry at an index. "remove" deletes the entry or field and has no value.
+path names a place in that specification: game.rules.rules[id=r-one].status, game.acceptance.scenarios[id=m-one].steps[2].expectedState, definitionOfDone.live[name="Full game"].steps, requirements[3]. An entry of a list is named by its id, its name, or its index from 0; earlier edits move the indexes after them. "set" replaces the value there or writes a field that is missing; a complete new entry set at its own id or name joins the list. "add" appends value to the list at path, or puts it before the entry at an index. "remove" deletes the entry or field and has no value.
 Resolve every entry of currentSpecification.validationProblems and every finding of priorReviewFindings, everywhere it applies, and correct whatever depends on a changed part. Change nothing else: every other requirement, criterion, rule, scenario and check stays word for word, and no requirement of the owner and no check is made weaker so that a problem disappears. When several steps of one scenario change, set its steps once. Whole parts such as game.rules, requirements or finalContract cannot be replaced.
 contractRef and scenariosRef stand for the identical content they name, which is written once: correct it there. When specificationEditProblem is present, your last edits were not applied for that reason and the specification is unchanged.`;

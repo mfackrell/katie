@@ -819,3 +819,19 @@ test('completed assessment cannot deliver when the current visual gate fails',as
  assert.equal(f.p.status,'blocked');assert.equal(f.p.active_mission_id,null);assert.equal(f.runs.length,runCount);assert.deepEqual(f.p.preview.browserAcceptance,old);assert.equal(f.p.token_allowance,allowance);
  const emitted=f.calls.slice(priorCalls);assert.deepEqual(emitted.map(c=>c.p_action),['block']);assert.match(emitted[0].p_data.detail,/could not be captured/);assert.equal(emitted[0].p_data.visualAcceptance,null);assert.doesNotMatch(JSON.stringify(emitted),/bypass-token/);
  });
+
+test('a reply in the owner\'s own words right after the question is its answer and never restarts the research',async()=>{
+ const {projectMessage}=modules()('@/lib/projects/contract'),question='Should draws by repetition be automatic, or claimed by a player? I recommend automatic.';
+ const calls=[],p={...owner,status:'awaiting_input',phase:'specification',approved_hash:null,detail:question};
+ const {handleProjectChat}=modules({'@/lib/projects/store':{projectForChat:async()=>p,projectRpc:async(n,a)=>{calls.push(a);return {...p,status:'running'};}}})('@/lib/projects/chat');
+ const say=(message,more={})=>handleProjectChat({developerConversation:true,actorId:actor,chatId:chat,message,...more},'answer',[{role:'assistant',content:projectMessage(id,p.status,question)}],true);
+ for(const message of ['Yes, implement automatic draws. The official rules support threefold repetition.','Make it automatic','Use your recommendation','Go with automatic, 40 moves','No draws at all','Whatever you recommend'])
+  for(const softwareBuildIntent of [undefined,false,true]){assert.match(await say(message,{softwareBuildIntent}),/saved your answer/,message);assert.deepEqual([calls.at(-1).p_action,calls.at(-1).p_text],['answer',message]);}
+ p.detail='Which side should move first, red or blue?';
+ for(const message of ['red','Red.','The red side'])assert.match(await handleProjectChat({developerConversation:true,actorId:actor,chatId:chat,message},'answer',[{role:'assistant',content:projectMessage(id,p.status,p.detail)}],true)??'',/saved your answer/,message);
+ p.detail=question;
+ const count=calls.length;
+ for(const message of ['What does repetition mean?','Explain automatic draws'])await say(message);
+ assert.equal(calls.slice(count).filter(c=>c.p_action==='answer').length,0);
+ assert.equal(await say('pause')!==null,true);assert.equal(calls.at(-1).p_action,'pause');
+});
