@@ -21,13 +21,16 @@ export function sandboxArgs(workspace,{dependencies,network=false,writable=false
  }
  // Overlay only an absent or empty diagnostics directory. Never hide source,
  // tracked artifacts or a symlink from scope validation/checkpoint preservation.
+ // Where the tree already holds files there, they stay visible and the pictures of
+ // its tests are not collected: that decides nothing about the candidate.
  if(artifacts){
   const parent=resolve(root,'test-artifacts'),target=resolve(parent,'standalone-rail'),external=realpathSync(artifacts),source=realpathSync(root);
   if(external===source||external.startsWith(source+'/')||source.startsWith(external+'/'))throw Error('Artifact mount must be outside candidate checkout');
   if(lstatSync(artifacts).isSymbolicLink()||!lstatSync(external).isDirectory())throw Error('Invalid artifact mount');
   try{const st=lstatSync(parent);if(st.isSymbolicLink()||!st.isDirectory())throw Error('Refusing to hide candidate artifacts');}catch(e){if(e.code!=='ENOENT')throw e;}
-  try{const st=lstatSync(target);if(st.isSymbolicLink()||!st.isDirectory()||readdirSync(target).length)throw Error('Refusing to hide candidate artifacts');}catch(e){if(e.code!=='ENOENT')throw e;}
-  args.push('--bind',external,'/app/test-artifacts/standalone-rail');
+  let filled=false;
+  try{const st=lstatSync(target);if(st.isSymbolicLink()||!st.isDirectory())throw Error('Refusing to hide candidate artifacts');filled=readdirSync(target).length>0;}catch(e){if(e.code!=='ENOENT')throw e;}
+  if(!filled)args.push('--bind',external,'/app/test-artifacts/standalone-rail');
  }
  args.push('--chdir','/app','--setenv','PATH',process.env.PATH??'/usr/bin:/bin','--setenv','HOME','/tmp','--setenv','TMPDIR','/tmp','--setenv','LANG','C.UTF-8','--setenv','GIT_OPTIONAL_LOCKS','0','--remount-ro','/');
  return args;
