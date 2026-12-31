@@ -1,7 +1,7 @@
 import {encodeDeveloperHandoff,readDeveloperHandoff,type DeveloperDispatchPayload} from '../../scripts/benchmark/developer-dispatch-contract.mjs';
 import type {LifecycleSnapshot,LifecycleOffer,LifecycleLive,DeliveryCapacity,DeliveryStoredProposal,DeliveryContinued,FirstRunBaseline,DispatchStop,GrantedRuns} from '@/lib/projects/lifecycle-owner-types';
 import deliveryPolicy from '@/config/delivery-policy.json';
-import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,databaseCode,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,impedimentText,fruitlessDispatchWait,samePosition,movedPosition,endsWithDeployment,DISPATCH_PAUSE_EVENT,RUN_EVIDENCE_PENDING,RELEASE_UNQUALIFIED,recordLifecycleImpediment,recordDispatchRefusal,recordDispatchPause,creditPause,recordCreditPause,type SavedPosition} from '@/lib/projects/delivery-impediments';
+import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,databaseCode,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,impedimentText,movedPosition,endsWithDeployment,DISPATCH_FAILURE_EVENT,RUN_EVIDENCE_PENDING,RELEASE_UNQUALIFIED,recordLifecycleImpediment,recordDispatchRefusal,creditPause,recordCreditPause,failureSignature,repeatedFailures,standsStill,operationFile,recordDispatchFailure,recordConditionChange,holdProject,repeatedFailureHold,type DispatchFailure,type SavedPosition} from '@/lib/projects/delivery-impediments';
 import {announceLiveProposal,awaitsAnnouncement,type AnnouncementDb} from '@/lib/projects/proposal-announcement';
 import {deliveryUpkeepAction,firstRunCandidate,awaitsDispatchClaim,dispatchClaimedAt,claimedDispatchApproval,creditStop,sizedByAnotherPolicy} from '@/lib/projects/delivery-upkeep';
 import {awaitsDecision,commitOnStandingAuthorization,projectStandingAuthorization,standingAuthorization,type StandingChecks,type StandingDb,type StandingRebuild} from '@/lib/projects/standing-authorization';
@@ -357,7 +357,7 @@ async function continueDelivery(input:{taskId:string;repositoryFullName:string;l
 
 // The largest page of workflow runs the repository serves, and how many of them one filtered listing reaches.
 const RUN_LISTING_PAGE=100,RUN_LISTING_PAGES=10;
-// How many of a task's newest dispatch claims decide how long it waits; the wait reaches its maximum well before.
+// How many of a project's newest dispatch claims are read for a failure that repeats.
 const DISPATCH_CLAIMS_READ=20;
 // The position an approval starts its run from, read from its recorded checkpoint without the rest of that record.
 const APPROVAL_POSITION=Object.entries({kind:'kind',version:'version',checkpointSha:'checkpointSha',completedSha:'completedCheckpointSha',treeSha:'sourceTreeSha',phase:'phase'})
@@ -367,6 +367,76 @@ async function stoppedPosition(taskId:string):Promise<SavedPosition>{
  const at=(await authenticatedLifecycleCheckpoint(taskId)).checkpoint as Record<string,unknown>,text=(value:unknown)=>value===undefined||value===null?null:String(value);
  return {kind:text(at.kind),version:text(at.version),checkpointSha:text(at.checkpointSha),completedSha:text(at.completedCheckpointSha),treeSha:text(at.sourceTreeSha),phase:text(at.phase),
   nextAction:text((at.lastCompleted as {adaptiveRepair?:{nextAction?:unknown}}|null|undefined)?.adaptiveRepair?.nextAction)};
+}
+
+// How the claimed dispatch of a blocked task ended: the stop recorded for that approval, or the receipt of its run.
+function endedStop(external:Record<string,unknown>,approvalId:string):{kind:string;phase:string;cause:string}{
+ const lost=external.dispatchStop as DispatchStop|undefined;
+ if(lost?.approvalId===approvalId)return {kind:lost.kind,phase:'dispatch',cause:lost.detail};
+ const receipt=external.receipt as {stop?:string;stopDetail?:{phase?:string;detail?:string}}|undefined;
+ return {kind:receipt?.stop??'unknown',phase:receipt?.stopDetail?.phase??'implementation',cause:receipt?.stopDetail?.detail??receipt?.stop??'The run ended without a reason.'};
+}
+
+// The files of the failed operation that differ between the release it failed on and the running one. Two commits never
+// change, so each answer is kept. A listing that is not complete is no answer.
+const operationChanges=new Map<string,string[]>();
+export async function changedOperationFiles(failure:Pick<DispatchFailure,'kind'|'phase'|'cause'|'signature'|'releaseSha'>,release:string|null):Promise<string[]>{
+ const from=failure.releaseSha;
+ if(!from||!release||!SHA.test(from)||!SHA.test(release)||from===release)return [];
+ const key=[from,release,failure.signature].join(' '),known=operationChanges.get(key);
+ if(known)return known;
+ const owner='mfackrell',repo='katie';
+ const files=async(commit:string)=>{
+  const listed=(await github().git.getTree({owner,repo,tree_sha:commit,recursive:'1'})).data;
+  if(listed.truncated)throw Error('The files of a release could not be listed completely');
+  return new Map(listed.tree.filter(entry=>entry.type==='blob'&&entry.path&&operationFile(failure,entry.path)).map(entry=>[entry.path!,entry.sha]));
+ };
+ const [before,after]=await Promise.all([files(from),files(release)]);
+ const changed=[...new Set([...before.keys(),...after.keys()])].filter(path=>before.get(path)!==after.get(path)).sort();
+ operationChanges.set(key,changed);
+ return changed;
+}
+
+/**
+ * Whether a blocked task must not be followed by another run, because its latest failure happened before and nothing
+ * that could end it has changed. A failure is recorded once per dispatch. The first one is followed at once: it may be
+ * transient. From the second identical one on, each change of the failed operation and each "continue" of the owner is
+ * good for exactly one further run; otherwise the project stands still and says why. The rows belong to the project, so
+ * a new dispatch, plan, task or process never starts the count again. An unread history throws: nothing is dispatched.
+ */
+async function standsOnFailure(task:{id:string;external:unknown},approval:{id:string;project_id:string;consumed_at:string|null}&SavedPosition,release:string|null):Promise<boolean>{
+ const db=getSupabaseAdminClient(),projectId=approval.project_id,external=task.external as Record<string,unknown>;
+ const history=<T>(event:string)=>db.from('project_events').select('data,created_at').eq('project_id',projectId).eq('event',event)
+  .order('created_at',{ascending:false}).limit(DISPATCH_CLAIMS_READ).returns<{data:T;created_at:string}>();
+ const [claims,recorded,words]=await Promise.all([history<{approvalId?:string;taskId?:string;releaseSha?:string}>('developer_native_dispatch_claimed'),history<DispatchFailure>(DISPATCH_FAILURE_EVENT),history<unknown>('resume')]);
+ if(claims.error||recorded.error||words.error)throw Error('The dispatch history could not be read');
+ const failures=new Map((recorded.data??[]).map(row=>[row.data.approvalId,row])),first=(claims.data??[]).findIndex(claim=>claim.data.approvalId===approval.id);
+ let latest=failures.get(approval.id);
+ if(!latest){
+  const stop=endedStop(external,approval.id);
+  // A dispatch without a grant saved nothing. A run whose saved position cannot be read shows no progress.
+  const moved=approval.consumed_at!==null&&movedPosition(approval,await stoppedPosition(task.id).catch(()=>stoppedPosition(task.id)).catch(()=>null));
+  const failure:DispatchFailure={taskId:task.id,approvalId:approval.id,...stop,signature:failureSignature(stop.kind,stop.phase,stop.cause),moved,
+   releaseSha:claims.data?.[first]?.data.releaseSha??(typeof external.developerReleaseSha==='string'?external.developerReleaseSha:null),runUrl:typeof external.runUrl==='string'?external.runUrl:null};
+  await recordDispatchFailure(projectId,failure);
+  latest={data:failure,created_at:new Date().toISOString()};
+ }
+ const failure=latest.data,before=(claims.data??[]).slice(first+1).filter(claim=>claim.data.approvalId!==approval.id);
+ // A dispatch without a recorded failure ends the row only when its task succeeded; otherwise nothing is known of it.
+ const unknown=[...new Set(before.filter(claim=>!failures.has(String(claim.data.approvalId))).map(claim=>String(claim.data.taskId)))];
+ const known=unknown.length?await db.from('agent_tasks').select('id,status').in('id',unknown).returns<{id:string;status:string}[]>():{data:[] as {id:string;status:string}[],error:null};
+ if(known.error)throw Error('The earlier tasks could not be read');
+ const succeeded=new Set(((known.data??[]) as {id:string;status:string}[]).filter(earlier=>['ready','merged','completed'].includes(earlier.status)).map(earlier=>earlier.id));
+ const row=[failure,...before.flatMap(claim=>{const recorded=failures.get(String(claim.data.approvalId));return recorded?[recorded.data]:succeeded.has(String(claim.data.taskId))?[null]:[];})];
+ const count=repeatedFailures(row);
+ if(!standsStill(count))return false;
+ if((words.data??[]).some(word=>Date.parse(word.created_at)>Date.parse(latest!.created_at))){await recordConditionChange(projectId,failure,{by:'owner'});return false;}
+ // While the releases cannot be compared nothing is known to have changed.
+ const files=await changedOperationFiles(failure,release).catch(error=>{console.warn('[Delivery upkeep] Releases could not be compared',error instanceof Error?error.message:'Unknown failure');return [];});
+ if(files.length){await recordConditionChange(projectId,failure,{by:'release',fromRelease:failure.releaseSha,toRelease:release,files:files.slice(0,40)});return false;}
+ const saved=[...row].reverse().find(entry=>entry?.moved);
+ await holdProject({projectId,taskId:task.id,...repeatedFailureHold(failure,count,approval.completedSha?'code saved as commit '+approval.completedSha.slice(0,12)+(saved?.runUrl?' ('+saved.runUrl+')':'')+'.':'no code was written yet; the approved plan is saved.')});
+ return true;
 }
 
 // Whether a task whose latest run the provider refused for want of credit still waits. The account is looked at with one
@@ -668,30 +738,6 @@ export async function maintainDeliveryAuthorizations(){
  // "covered" nor "not covered": the pass leaves the task alone, and no impediment is bound to its state for it.
  const coverage=(authority:{owner_id:string;project_id:string})=>standingAuthorization(db as unknown as StandingDb,authority.owner_id,authority.project_id)
   .then(id=>id!==null,error=>{console.warn('[Delivery upkeep] Standing authorization could not be read',error instanceof Error?error.message:'Unknown failure');return null;});
- // The recorded dispatch claims of a task and what came of each decide how long it waits. An unread history is
- // neither "wait" nor "go on": the pass leaves the task alone.
- const dispatchPause=async(task:{id:string;external:unknown},projectId:string)=>{
-  const history=(event:string)=>db.from('project_events').select('data,created_at').eq('project_id',projectId).eq('event',event)
-   .eq('data->>taskId',task.id).order('created_at',{ascending:false}).limit(DISPATCH_CLAIMS_READ).returns<{data:{approvalId?:unknown;releaseSha?:unknown;runs?:unknown};created_at:string}>();
-  const [claims,losses,pauses]=await Promise.all([history('developer_native_dispatch_claimed'),history(DISPATCH_LOST_EVENT),history(DISPATCH_PAUSE_EVENT)]);
-  if(claims.error||losses.error||pauses.error){console.warn('[Delivery upkeep] Dispatch history could not be read');return Infinity;}
-  const own=(approvals.data??[]).filter(approval=>approval.task_id===task.id);
-  const row=(claims.data??[]).map(claim=>{
-   // A claim whose approval was not read ends the row, like a run that brought the task forward.
-   const index=own.findIndex(approval=>approval.id===claim.data.approvalId),approval=own[index],next=own[index-1];
-   // A granted run is measured by the position the next approval starts from. What the latest one left behind is not
-   // known yet (null), whatever stopped it.
-   const fruitless=Boolean(approval)&&(approval.consumed_at===null||(next?samePosition(next,approval):null));
-   return {claimedAt:Date.parse(claim.created_at),releaseSha:typeof claim.data.releaseSha==='string'?claim.data.releaseSha:null,fruitless,
-    ran:!(losses.data??[]).some(loss=>loss.data.approvalId===claim.data.approvalId&&loss.data.runs===0)};
-  }),wait=fruitlessDispatchWait(row,process.env.VERCEL_GIT_COMMIT_SHA??null,Date.now());
-  // Before a wait after a granted run begins, the position that run left is read once. When it is another one than the
-  // run started from, the run brought the task forward and nothing waits.
-  const latest=own.find(approval=>approval.id===claims.data?.[0]?.data.approvalId);
-  if(!(wait>0)||row[0].fruitless!==null||!latest||(pauses.data??[]).some(pause=>pause.data.approvalId===latest.id))return wait;
-  summary.acted++;
-  return movedPosition(latest,await stoppedPosition(task.id).catch(()=>null))?0:wait;
- };
  // The same impediment on an unchanged state waits for its retry delay. A missing deployment is no part of that state:
  // once production runs the head of main the step is made without waiting. Asked at most once per pass.
  let qualified:Promise<boolean>|null=null;
@@ -713,16 +759,12 @@ export async function maintainDeliveryAuthorizations(){
   // lapsed unclaimed, the task is planned here under the same gate: never when revoked, and only under the owner's
   // standing authorization (when it cannot be read, the task stays as it is for this pass).
   if(task.status==='dispatching'&&!firstRunCandidate(task.external)&&(authority.revoked_at!==null||Date.parse(authority.deadline)>Date.now()||await coverage(authority)!==true))continue;
-  // What follows a dispatch that left the task where it was waits longer each time in a row. The wait is recorded
-  // once with the time of the next attempt, so that it can be told from a task nobody continues.
   const ended=task.status==='blocked'?claimedDispatchApproval(task.external):null,credit=ended===null?null:creditStop(task.external);
   // An account that cannot pay refuses every run the same way: nothing is dispatched until it can, and then at once.
   if(credit!==null&&await creditStillMissing(task,authority.project_id,ended!,credit).catch(error=>{console.warn('[Delivery upkeep] Provider credit could not be checked',error instanceof Error?error.message:'Unknown failure');return true;}))continue;
-  const wait=ended===null||credit!==null?0:await dispatchPause(task,authority.project_id);
-  if(wait>0){
-   if(Number.isFinite(wait))await recordDispatchPause({taskId:task.id,projectId:authority.project_id,approvalId:ended!,nextAttemptAt:new Date(Date.now()+wait).toISOString()});
-   continue;
-  }
+  // The same failure under unchanged conditions is never dispatched again, whichever way the next run would come about.
+  const failed=ended===null||credit!==null?undefined:approvals.data?.find(approval=>approval.id===ended)??{...authority,id:ended,consumed_at:null};
+  if(failed&&await standsOnFailure(task,failed,process.env.VERCEL_GIT_COMMIT_SHA??null).catch(error=>{console.warn('[Delivery upkeep] The failure of a run could not be judged',error instanceof Error?error.message:'Unknown failure');return true;}))continue;
   summary.inspected++;
   let snapshotHash:string|null=null;
   try{

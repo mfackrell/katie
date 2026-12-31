@@ -15,6 +15,8 @@ export const LIFECYCLE_IMPEDIMENT_EVENT='lifecycle_proposal_impediment';
 export const DISPATCH_REFUSAL_EVENT='developer_native_dispatch_refused';
 export const DISPATCH_LOST_EVENT='developer_native_dispatch_lost';
 export const DISPATCH_PAUSE_EVENT='developer_native_dispatch_paused';
+export const DISPATCH_FAILURE_EVENT='developer_native_dispatch_failed';
+export const CONDITION_CHANGE_EVENT='developer_native_condition_changed';
 
 export type ImpedimentDetail=Record<string,unknown>|null;
 
@@ -154,13 +156,6 @@ export function impedimentBacksOff(latest:ImpedimentEvent|null,snapshotHash:stri
  return Number.isFinite(recorded)&&now-recorded<retryDelaySeconds(latest.data.attempt??1)*1000;
 }
 
-/**
- * A recorded dispatch claim of a task: when it was made, for which release, whether a workflow run was created for it,
- * and whether it left the task where it was. Of the latest granted run that is not known yet (null): only the approval
- * that follows it records from which position the work goes on.
- */
-export type DispatchClaim={claimedAt:number;releaseSha:string|null;ran:boolean;fruitless:boolean|null};
-
 /** The saved position an approval starts its run from, as the approval records it. */
 export type SavedPosition={kind?:string|null;checkpointSha?:string|null;completedSha?:string|null;treeSha?:string|null;phase?:string|null;version?:string|null;nextAction?:string|null};
 
@@ -184,23 +179,48 @@ export function movedPosition(from:SavedPosition|null|undefined,to:SavedPosition
  return samePosition(from,from)&&samePosition(to,to)&&!samePosition(from,to);
 }
 
+/** How a dispatch ended without finishing its task, recorded once per approval (DISPATCH_FAILURE_EVENT). */
+export type DispatchFailure={taskId:string;approvalId:string;kind:string;phase:string;cause:string;signature:string;moved:boolean;releaseSha:string|null;runUrl:string|null};
+
+/** The parts of a failure text that differ between two occurrences of the same failure are left out (pure). */
+export function failureSignature(kind:string,phase:string,cause:string):string{
+ return [kind,phase,cause.toLowerCase().replace(/[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{7,64}\b/g,'#').replace(/\/tmp\/\S+|\/home\/runner\/\S+/g,'#').replace(/\d+/g,'#').replace(/\s+/g,' ').trim().slice(0,400)].join('|');
+}
+
+/** Whether the testing environment failed before the candidate's tests ran (pure): it says nothing about the code. */
+export const failedBeforeTests=(failure:{kind:string;phase:string;cause:string}):boolean=>
+ failure.kind==='infrastructure'&&/verification infrastructure failed before candidate tests/.test(failure.cause);
+
 /**
- * How long a blocked task still waits before it is planned, decided or continued again, in milliseconds (pure).
- * A dispatch that left the task where it was achieved nothing, and a cause that lasts ends the next one the same way.
- * The first such dispatch is followed at once. Each further one in a row for the same release waits longer, counted
- * from its claim and doubling up to the policy maximum. Another release may have removed the cause: the first attempt
- * under it never waits. A dispatch for which no workflow run was created is spaced by the age at which it was found
- * lost: it adds no wait and does not end the row. The latest run counts like the one before it while nobody knows what
- * it left behind: a cause that already ended one run without a result is the likely end of the next one too, whatever
- * kind of stop it reports. `claims` is the newest first; `release` is the commit this server runs.
+ * How often the latest failure happened under unchanged work, and how many runs in a row brought the work no further
+ * (pure). `row` is the newest dispatch first and belongs to the project, so another dispatch, plan, task or restart never
+ * starts the count again; null is a dispatch that succeeded, which ends the row. A run that brought the work forward ends
+ * it as well, except that new code cannot repair a testing environment that fails before it looks at the code.
  */
-export function fruitlessDispatchWait(claims:DispatchClaim[],release:string|null,now=Date.now()):number{
- if(claims[0]?.fruitless===null)claims=[{...claims[0],fruitless:claims[1]?.fruitless===true},...claims.slice(1)];
- const latest=claims[0];
- if(!latest||!latest.fruitless||!latest.ran||!Number.isFinite(latest.claimedAt)||release!==null&&latest.releaseSha!==release)return 0;
- const other=claims.findIndex(claim=>!claim.fruitless||claim.releaseSha!==latest.releaseSha);
- const row=(other<0?claims:claims.slice(0,other)).filter(claim=>claim.ran).length;
- return row<2?0:Math.max(0,latest.claimedAt+retryDelaySeconds(row-1)*1000-now);
+export function repeatedFailures(row:Array<DispatchFailure|null>):{same:number;fruitless:number}{
+ const latest=row[0];if(!latest)return {same:0,fruitless:0};
+ let same=1,fruitless=latest.moved?0:1,moved=latest.moved;
+ for(let index=1;index<row.length;index++){
+  const newer=row[index-1]!,older=row[index];
+  if(!older||newer.moved&&!(failedBeforeTests(latest)&&newer.signature===latest.signature))break;
+  if(older.signature===latest.signature)same++;
+  moved||=older.moved;
+  if(!moved)fruitless++;
+ }
+ return {same,fruitless};
+}
+/** After this many runs in a row that brought the work no further another one needs a changed condition, whatever each of them said. */
+export const FRUITLESS_RUNS=3;
+export const standsStill=(count:{same:number;fruitless:number}):boolean=>count.same>=2||count.fruitless>=FRUITLESS_RUNS;
+
+/**
+ * The files of a release that the failed operation runs on (pure). Only a change of one of them can be a correction of
+ * its cause; the dispatch itself is bound to the release commit, so for it every release is another condition.
+ */
+export function operationFile(failure:{kind:string;phase:string;cause:string},path:string):boolean{
+ if(failure.phase==='dispatch')return true;
+ if(/^\.github\/(workflows\/autonomous-development\.yml$|actions\/)/.test(path))return true;
+ return failedBeforeTests(failure)?/^scripts\/(project-|lib\/|benchmark\/native-)/.test(path):/^(scripts|config|supabase\/migrations|lib\/(agents|projects|missions|providers))\//.test(path);
 }
 
 // Status prose only: never the status, the external record or any authority column.
@@ -231,7 +251,11 @@ export async function recordLifecycleImpediment(input:{taskId:string;projectId:s
    data:{taskId,reason:impediment.reason,detail:impediment.detail,fingerprint,snapshotHash,attempt,retryAfterSeconds:retryDelaySeconds(attempt),
     ...(managerDecides(impediment.reason,impediment.detail,attempt)?{handOver:true}:{})}});
   if(written.error)throw Error(brief(databaseMessage(written.error),200));
-  await noteTaskDetail(taskId,impedimentText(impediment.reason,impediment.detail));
+  // The step only reads and is asked again after its delay, but a project that waits for it is not at work.
+  if(attempt>1&&!managerDecides(impediment.reason,impediment.detail,attempt)&&!endsWithDeployment(impediment.reason)&&impediment.reason!==RUN_EVIDENCE_PENDING)
+   await holdProject({projectId,taskId,blocker:'The next coding run could not be prepared ('+impediment.reason+(impediment.detail?': '+brief(impediment.detail,500):'')+').',
+    progress:'all finished work is saved.',attempted:['The same check failed '+attempt+' times.'],next:'Correct the stated cause. No run is started meanwhile; Katie looks again from time to time and goes on once the check passes.'});
+  else await noteTaskDetail(taskId,impedimentText(impediment.reason,impediment.detail));
   return true;
  }catch(error){
   console.error('[Delivery] Lifecycle impediment not recorded',{taskId,reason:impediment.reason,detail:impediment.detail,cause:error instanceof Error?error.message:'unknown'});
@@ -266,28 +290,44 @@ export async function recordDispatchRefusal(approval:{id:string;task_id:string;p
  }
 }
 
+/** Persists how a dispatch ended: one event per approval. Throws when it cannot be written: an unrecorded failure must not be followed. */
+export async function recordDispatchFailure(projectId:string,failure:DispatchFailure):Promise<void>{
+ const written=await getSupabaseAdminClient().from('project_events').insert({id:eventId([DISPATCH_FAILURE_EVENT,failure.approvalId]),project_id:projectId,event:DISPATCH_FAILURE_EVENT,data:failure});
+ if(written.error)throw Error(brief(databaseMessage(written.error),200));
+}
+
+/** Persists what changed since a repeated failure and allows its one further attempt. Throws when it cannot be written. */
+export async function recordConditionChange(projectId:string,failure:DispatchFailure,change:Record<string,unknown>):Promise<void>{
+ const written=await getSupabaseAdminClient().from('project_events').insert({id:eventId([CONDITION_CHANGE_EVENT,failure.approvalId]),project_id:projectId,event:CONDITION_CHANGE_EVENT,
+  data:{taskId:failure.taskId,approvalId:failure.approvalId,cause:failure.cause,...change}});
+ if(written.error&&!/duplicate/i.test(databaseMessage(written.error)))throw Error(brief(databaseMessage(written.error),200));
+}
+
 /**
- * Persists that a task waits before its next attempt because its dispatches in a row left it where it was: one event
- * per latest claim (it names the time of the next attempt), plus the task detail. It is no impediment and does not
- * lengthen any delay. Never throws.
+ * States that a project stands still on a failure that is not resolved: its status, the blocker, the last progress and
+ * the next action, and tells its owner. The database does it once per blocker (project_hold_failure). Throws when it
+ * cannot be written.
  */
-export async function recordDispatchPause(input:{taskId:string;projectId:string;approvalId:string;nextAttemptAt:string}):Promise<boolean>{
- const {taskId,projectId,approvalId,nextAttemptAt}=input;
- try{
-  const db=getSupabaseAdminClient();
-  const seen=await db.from('project_events').select('id').eq('project_id',projectId).eq('event',DISPATCH_PAUSE_EVENT)
-   .eq('data->>approvalId',approvalId).limit(1).returns<{id:string}>();
-  if(seen.error)throw Error('Dispatch pause history unavailable');
-  if(seen.data?.length)return false;
-  const written=await db.from('project_events').insert({id:eventId([DISPATCH_PAUSE_EVENT,taskId,approvalId]),project_id:projectId,event:DISPATCH_PAUSE_EVENT,
-   data:{taskId,approvalId,nextAttemptAt}});
-  if(written.error)throw Error(brief(databaseMessage(written.error),200));
-  await noteTaskDetail(taskId,pauseText(nextAttemptAt));
-  return true;
- }catch(error){
-  console.error('[Delivery] Dispatch pause not recorded',{taskId,approvalId,cause:error instanceof Error?error.message:'unknown'});
-  return false;
- }
+export async function holdProject(input:{projectId:string;taskId:string;blocker:string;progress:string;next:string;attempted:string[]}):Promise<void>{
+ const detail=holdText(input);
+ const held=await getSupabaseAdminClient().rpc('project_hold_failure',{p_project:input.projectId,p_task:input.taskId,p_detail:detail,
+  p_impediment:{kind:'blocked',step:'development',impediment:brief(input.blocker,900),attempted:input.attempted,minimumAction:input.next,lastProgress:input.progress}});
+ if(held.error)throw Error(brief(databaseMessage(held.error),200));
+ await noteTaskDetail(input.taskId,detail);
+}
+
+/** What a stopped project says everywhere: the blocker, the last progress and what happens next. */
+export function holdText(input:{blocker:string;progress:string;next:string}):string{
+ return 'Stopped: '+brief(input.blocker,900)+'\n\nLast progress: '+input.progress+'\n\nNext: '+input.next;
+}
+
+/** The words of a stop after the same failure twice. */
+export function repeatedFailureHold(failure:DispatchFailure,count:{same:number;fruitless:number},progress:string):{blocker:string;progress:string;next:string;attempted:string[]}{
+ const testing=failedBeforeTests(failure);
+ return {blocker:(testing?'The testing environment failed before any test of the project ran':'The coding step failed')+(count.same>1?', '+count.same+' times in the same way: ':'; '+count.fruitless+' runs in a row brought the work no further. The latest said: ')+brief(failure.cause,500),progress,
+  next:(testing?'The testing environment has to be corrected. The finished code is kept and is not written again. ':'The stated cause has to be corrected. All saved work is kept. ')
+   +'Nothing is tried again before that. Katie makes one new attempt from the saved work once a release changes the part that failed, or when you reply "continue" after correcting the cause.',
+  attempted:[(count.same>1?count.same+' runs ended with this failure.':count.fruitless+' runs in a row changed nothing.')+(failure.runUrl?' Latest: '+failure.runUrl:'')]};
 }
 
 const CREDIT_PAUSE='provider_credit';
@@ -310,25 +350,18 @@ export async function creditPause(projectId:string,approvalId:string):Promise<Cr
 export async function recordCreditPause(input:{taskId:string;projectId:string;approvalId:string;providerCode:string},held:CreditPause|null):Promise<void>{
  const {taskId,projectId,approvalId,providerCode}=input,db=getSupabaseAdminClient(),text=creditPauseText(providerCode);
  if(!held){
-  // The conversation holds one status message per project, so telling it twice leaves one message.
-  const told=await db.rpc('project_publish',{p_id:projectId,p_text:text});
-  if(told.error)throw Error(brief(databaseMessage(told.error),200));
+  await holdProject({projectId,taskId,blocker:text,progress:'all finished work is saved.',attempted:['OpenAI refused the request ('+providerCode+').'],
+   next:'Restore the credit or the limit of the OpenAI account. The work then goes on by itself from where it stopped.'});
  }
  const written=await db.from('project_events').insert({id:eventId([DISPATCH_PAUSE_EVENT,taskId,approvalId,'credit',held?.latestId??null]),project_id:projectId,event:DISPATCH_PAUSE_EVENT,
   data:{taskId,approvalId,reason:CREDIT_PAUSE,providerCode,nextAttemptAt:new Date(Date.now()+retryDelaySeconds(1)*1000).toISOString()}});
  if(written.error)throw Error(brief(databaseMessage(written.error),200));
- await noteTaskDetail(taskId,text);
 }
 
 /** What the owner is told about a pause for want of credit. */
 export function creditPauseText(providerCode:string):string{
  return 'Paused: OpenAI refuses the coding work because '+(/limit/.test(providerCode)?'a spending or usage limit of the account is reached':'the account has no credit left')+' ('+providerCode+'). '
   +'Finished work is saved and nothing is tried again while this lasts. Katie looks at the account every '+Math.round(retryDelaySeconds(1)/60)+' minutes and goes on by itself from the saved work once OpenAI accepts requests again.';
-}
-
-/** Status prose for a recorded wait before the next dispatch. */
-export function pauseText(nextAttemptAt:string):string{
- return 'The latest runs in a row brought the work no further. The next attempt follows by itself after '+nextAttemptAt+'; saved work and authority are unchanged.';
 }
 
 /** Status prose for a recorded impediment. */
