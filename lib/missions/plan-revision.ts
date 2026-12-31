@@ -28,7 +28,7 @@ export async function planLineage(mission:Mission,current:Assignment[]){
   for(const writer of [...jobs,...current].filter(j=>j.mission_id===review.mission_id&&review.dependencies.includes(j.job_key)&&typeof j.result?.text==='string')){
    const hash=contentHash(writer.result!.text);if(hash)refused.add(hash);if(hash&&sameWords.has(review.mission_id))stillRefused.add(hash);
   }
- return {refused,stillRefused,previous:source?savedPlanText(source):null,lastAttempt:handed?.specificationRecovery?.diagnostics?.[0]?.detail,
+ return {refused,stillRefused,previous:source?savedPlanText(source):null,simulationProgram:(source?.result?.simulation as {program?:string}|undefined)?.program,lastAttempt:handed?.specificationRecovery?.diagnostics?.[0]?.detail,
   reviews:references.flatMap(r=>{
    const findings=specificationFindings(jobs.find(j=>j.id===r.sourceJobId&&j.role==='review'&&j.status==='completed')?.result??null);
    return findings?[{sourceJobId:r.sourceJobId,...findings} as Row]:[];

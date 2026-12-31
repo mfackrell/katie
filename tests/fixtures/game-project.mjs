@@ -4,3 +4,17 @@ export function gameFixture(){
  const game={enginePath:'app/counter/engine.ts',rules,acceptance};
  return {game,contract:{path:'/counter',scenarios:acceptance.scenarios.filter(s=>s.kind==='browser').map(s=>({name:s.id,steps:s.steps}))},allowedPaths:['app/counter/']};
 }
+
+/** What the writer of the counter's plan checks its scenarios with: its own reading of the rules. */
+export const counterCheck=`function check(specification){
+ const initial=specification.game.rules.stateModel.initialState,next=(s,type)=>type==='increment'?{count:s.count+1}:s;
+ return specification.game.acceptance.scenarios.map(({id,kind,steps})=>{
+  let state=initial;
+  for(const [i,step] of steps.entries()){
+   if(kind==='model'){state=next(state,step.action.type);if(JSON.stringify(state)!==JSON.stringify(step.expectedState))return {scenario:id,ok:false,problem:'step '+(i+1)+': the count is '+state.count};}
+   else if(step.action==='click'&&step.selector==='#increment')state=next(state,'increment');
+   else if(step.action==='expectText'&&step.value!==String(state.count))return {scenario:id,ok:false,problem:'step '+(i+1)+': #count shows '+state.count};
+  }
+  return {scenario:id,ok:true};
+ });
+}`;

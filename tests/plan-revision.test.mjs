@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
-import {gameFixture} from './fixtures/game-project.mjs';
+import {gameFixture,counterCheck} from './fixtures/game-project.mjs';
 import {planRoom} from './helpers/plan-room.mjs';
 
 // The plan of a covered project is revised until its independent review approves it. The project worker hands the newest
@@ -99,13 +99,14 @@ function mission({history=[],covered=true,profile=null,research='Reviewed resear
    ...(recovery.checkpoint?{savedSpecificationCheckpoint:reference,specificationRecovery:{fingerprint:null,priorReviews:recovery.priorReviews,diagnostics:recovery.diagnostics}}:{}),...evidence}};
  const jobs=[];missions.set(m.id,{mission:m,jobs});
  // Runs one job. answer: what the model returns, or a function of what it is shown.
- const run=async(role,key,answer,{result=null,instruction='Produce the assigned specification.',dependencies=[]}={})=>{
+ const run=async(role,key,answer,{result=null,instruction='Produce the assigned specification.',dependencies=[],program=profile==='game'?counterCheck:null}={})=>{
   const job={id:randomUUID(),mission_id:m.id,job_key:key,role,agent_id:m.team[role==='review'?1:0].id,instruction,status:'running',payload:{},result,dependencies,attempts:1,lease:randomUUID()};
   jobs.push(job);desk={missions,commits,large};
-  const model=async(claim,instructions,input)=>{
-   const shown=JSON.parse(input.split('\nEvidence and candidate:\n').at(-1));inputs.push({key,instructions,input,shown});
+  const model=async(claim,instructions,input,tools)=>{
+   const shown=JSON.parse(input.split('\nEvidence and candidate:\n').at(-1));inputs.push({key,instructions,input,shown,tools});
    const text=typeof answer==='function'?answer(shown):answer;
-   return {text:shown.currentSpecification&&text.includes('"milestones"')?corrections(shown.currentSpecification.specification,text):text,model:'fixture'};
+   return {text:shown.currentSpecification&&text.includes('"milestones"')?corrections(shown.currentSpecification.specification,text):text,model:'fixture',
+    ...(tools==='simulate'&&program?{simulationProgram:program}:{})};
   };
   try{await executeClaim({mission:m,job},model);}
   catch(error){jobs.splice(jobs.indexOf(job),1);return {error:error.message,saved:error.partial};}
@@ -179,7 +180,12 @@ test('a saved game plan that was refused is not handed to a review again without
  assert.equal(h.inputs[0].shown.priorReviewFindings.length,2);assert.ok(h.inputs[0].shown.projectEvidence.reviewedResearch,'the research stays with a draft that has reviews');
  // A saved draft that validates now and that no review refused still goes to the review without a new request.
  const other=mission({profile:'game'});
- assert.equal((await other.run('compose','compose',()=>assert.fail('No request'),{result:{rejectedSpecification:gameText(1),specificationValidationFeedback:'Saved'}})).commit.p_result.recovery.kind,'revalidated_saved_specification');
+ assert.equal((await other.run('compose','compose',()=>assert.fail('No request'),{result:{rejectedSpecification:gameText(1),specificationValidationFeedback:'Saved',simulation:{program:counterCheck}}})).commit.p_result.recovery.kind,'revalidated_saved_specification');
+ assert.equal(other.commits[0].p_result.simulation.program,counterCheck);
+ // One whose simulation refuses it does not.
+ const refusedAgain=mission({profile:'game'}),bad=JSON.parse(gameText(1));bad.game.acceptance.scenarios[0].steps[0].expectedState.count=7;
+ await refusedAgain.run('compose','compose',gameText(1),{result:{rejectedSpecification:JSON.stringify(bad),specificationValidationFeedback:'Saved',simulation:{program:counterCheck}}});
+ assert.equal(refusedAgain.inputs.length,1);assert.match(refusedAgain.inputs[0].shown.validationFeedback,/the count is 1/);
 });
 
 test('an unchanged text counts again once the owner has said something new, and what the organization adds changes nothing',async()=>{
@@ -618,4 +624,31 @@ test('a decision that only the owner can make is asked with the first version th
  assert.match((await mission({profile:'game',evidence:{specificationBudget:{version:1}}}).run('compose','compose',JSON.stringify(silent))).error,/r-draw/);
  const other=mission({profile:'game',covered:false,evidence:{specificationBudget:{version:1}}});
  assert.match((await other.run('compose','compose',open(true))).error,/r-draw|blocking/);assert.equal(other.commits.length,0);
+});
+
+test('scenarios that the simulation of their writer refuses reach no review, and the reviewer gets the program with the plan',async()=>{
+ const wrong=JSON.parse(gameText(1));wrong.game.acceptance.scenarios[0].steps[1].expectedState.count=2;
+ const h=mission({profile:'game',evidence:{specificationBudget:{version:1}}}),none=await h.run('compose','compose',gameText(1),{program:null});
+ assert.match(none.error,/were not simulated/);
+ const first=await h.run('compose','compose',JSON.stringify(wrong));
+ assert.equal(h.inputs.at(-1).tools,'simulate');assert.match(h.inputs.at(-1).instructions,/SIMULATION: /);
+ assert.match(first.error,/Simulation of model: step 2: the count is 1/);assert.equal(h.commits.length,0,'no review sees it');
+ // The correction needs no other run: the saved program checks the corrected version.
+ const done=await h.run('compose','compose',JSON.stringify({edits:[{op:'set',path:'game.acceptance.scenarios[id=model].steps[1].expectedState',value:{count:1}}]}),{result:first.saved,program:null});
+ const {shown}=h.inputs.at(-1);assert.equal(shown.savedSimulation,counterCheck);assert.match(shown.validationFeedback,/the count is 1/);
+ const {text:plan,simulation}=done.commit.p_result;
+ assert.deepEqual([simulation.checked,simulation.notChecked],[['model','browser'],[]]);assert.equal(simulation.planHash,createHash('sha256').update(canonical(JSON.parse(plan))).digest('hex'));
+ assert.equal(plan.includes('function check'),false,'the plan, which the implementation follows, does not carry the program');
+ await h.run('review','review',review('revise','The summary is wrong.'),{dependencies:['compose']});
+ const seenByReviewer=h.inputs.at(-1);assert.equal(seenByReviewer.tools,'none');
+ assert.equal(seenByReviewer.shown.candidate.result.simulation.program,counterCheck);assert.match(seenByReviewer.shown.candidate.result.simulation.note,/a claim about the rules, not evidence for them/);
+ const revision=await h.run('revise','revision',JSON.stringify({edits:[{op:'set',path:'summary',value:'A better summary.'}]}),{dependencies:['review'],program:null});
+ assert.equal(h.inputs.at(-1).shown.savedSimulation,counterCheck);assert.equal(revision.commit.p_result.simulation.program,counterCheck);
+ // The next mission goes on with it too.
+ const next=mission({profile:'game',evidence:{specificationBudget:{version:1}},history:[...h.jobs,...written([[{text:plan},refusal(2)]],h.m.id).slice(1).map(j=>({...j,job_key:'review_again',dependencies:['revision'],created_at:at(),updated_at:at()}))]});
+ await next.run('compose','compose',JSON.stringify({edits:[{op:'set',path:'summary',value:'The third summary.'}]}),{program:null});
+ assert.equal(next.inputs.at(-1).shown.savedSimulation,counterCheck);assert.equal(next.commits.length,1);
+ // A plan that has nothing to simulate needs no program, and a project that is not covered keeps its request.
+ assert.equal((await mission().run('compose','compose',text(1))).error,undefined);
+ const other=mission({covered:false});await other.run('compose','compose',text(1));assert.equal(other.inputs[0].tools,'none');assert.doesNotMatch(other.inputs[0].instructions,/SIMULATION: /);
 });

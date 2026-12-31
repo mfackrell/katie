@@ -78,7 +78,8 @@ export function specificationFollowupStage(mission:Mission,jobs:Assignment[],exe
   // A covered project's writer returns the corrections of the reviewed version, never the whole text again.
   if(isPlanRevision(mission)){
    const corrected=request({objective:mission.objective,projectPhase:'specification',projectEvidence,assignment:target.instruction,
-    currentSpecification:currentSpecification(String(candidate.result!.text),true,statementsOf(mission.project_evidence)),priorReviewFindings:priorFindings},value=>JSON.stringify(encodeOperationalEvidence(value)));
+    currentSpecification:currentSpecification(String(candidate.result!.text),true,statementsOf(mission.project_evidence)),priorReviewFindings:priorFindings,
+    savedSimulation:(candidate.result!.simulation as {program?:string}|undefined)?.program},value=>JSON.stringify(encodeOperationalEvidence(value)));
    const correcting=WORKER_BASE+specificationPhaseRule(mission.project_evidence)+'\n'+GAME_SPECIFICATION_FORMAT+'\nSaved responsibilities: '+agent.config.instructions
     +'\n'+getObjectiveFirstInstruction()+'\n'+SPECIFICATION_EDIT_INSTRUCTION;
    if(fitsMissionEnvelope(correcting,corrected,limit)){instruction=correcting;input=corrected;edits=true;}

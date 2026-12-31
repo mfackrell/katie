@@ -24,7 +24,7 @@ const nextConfig: NextConfig = {
     "/api/messages": [
       "./node_modules/@ffmpeg-installer/linux-x64/ffmpeg",
     ],
-    "/api/internal/missions/run": ["./node_modules/@sparticuz/chromium/bin/**"],
+    "/api/internal/missions/run": ["./node_modules/@sparticuz/chromium/bin/**", "./vendor/quickjs/**"],
     "/api/health/website": ["./node_modules/@sparticuz/chromium/bin/**"],
     "/api/documents/qualification": [
       "./node_modules/@sparticuz/chromium/bin/**", "./fixtures/documents/executive-resume.json",

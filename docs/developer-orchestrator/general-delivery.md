@@ -451,7 +451,8 @@ Where usage is a record, a step of a project now states the effort, and has the 
 
 - **Which steps.** Decisions, ordered work, plans, reviews and reports, also those of a coded package and of the final
   assessment, think with medium effort, and the few named corrections of a saved text with low effort. The choice of
-  source files is a short list, and a request with tools goes on in the same conversation: both stay as they were. So does
+  source files is a short list, and a request with research or calculator tools goes on in the same conversation: both stay
+  as they were. A writer that simulates thinks, and its thought travels with that conversation. Unchanged too is
   every model of another provider, which decides about its thought itself, and every project whose usage is limited.
 - **Room.** A reasoning model spends the thought and the text out of one limit. The thought has 12,000 tokens of its own
   (4,000 for named corrections) on top of the room of the text, or what one call has left of its 120,000. With less than
@@ -1798,6 +1799,21 @@ Every other project keeps every rule it has.
   validation found and all reviews stay saved. What the owner replies right after the question is the answer; it is saved with
   its question, so the same question is never asked twice, and the project goes on with the specification when its research
   was reviewed (`20270101100000_owner_answer_continues_the_plan.sql`).
+- **The writer computes its scenarios.** What a computation can decide (the moves of a game, a total, an order of states) is
+  not imagined. Inside its one step the writer of a covered project's plan has the tool `run_simulation`
+  (`lib/missions/simulation.ts`): its own deterministic program runs in QuickJS, compiled to WebAssembly, in a thread
+  without an environment. It gets the plan as data and has no host function, module, file, network, clock or randomness;
+  time (20 seconds), memory, output and the number of runs (eight) are bounded. The writer can search for scenarios with it
+  and correct them. Its last program that defines `check(specification)` is saved beside the plan and stays in use for every
+  later correction and version.
+- **Exactly the plan that is handed over is checked.** The application runs that check on the validated text, and a second
+  time with expected results it has made wrong itself. A scenario that the check refuses, a model scenario that it leaves
+  out, and a check that also accepts the wrong results go back to the writer with the reason, before any review. A game
+  needs such a check; any other plan may have one. If the sandbox cannot start, that is logged and the plan goes to its
+  review as before.
+- **The program is a claim, never the measure.** The independent review is unchanged. It gets the program with the names of
+  the scenarios that were run and of those that were not, and compares the rules in it with the sources. The plan does not
+  contain it, so the implementation never sees it: the engine that is built later is tested against the reviewed scenarios.
 - **Where the next version starts** (`selectPlanRevision`). From the newest saved text that has the form of a plan. A valid
   text that no review has judged goes to the review as it is. Every other one goes back to its writer together with the
   reviews of the earlier versions, the newest first, and with the reason why the last answer brought no usable text. The
