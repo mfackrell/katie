@@ -104,7 +104,7 @@ conversation is never covered.
 
 | Decision | When | Through | Recorded as |
 |---|---|---|---|
-| First terms | when the project is created (`create_work_project`) | the platform maxima instead of the column defaults: allowance `maxProjectTokens` (source `user_approved`), deadline `maxDurationSeconds` after creation; missions and coding jobs keep their defaults | `project_standing_terms_applied` |
+| First terms | when the project is created (`create_work_project`) | the platform maxima instead of the column defaults: allowance `maxProjectTokens` (source `user_approved`), deadline `maxDurationSeconds` after creation; missions and coding jobs keep their defaults. A project whose conversation was bound to the owner only after its creation gets them just before its financial authority (`developer_standing_apply_project_terms`), and only in place of untouched column defaults | `project_standing_terms_applied` |
 | Financial authority | just before the scheduler would wait for it (`project_org_schedule_hierarchy`) | `project_org_authorize`, ceiling and per-call bound at `organizationCeilingCapMicrousd` | `organization_standing_authorization_applied` |
 | Changed objective | at the same point, when a clarification changed the objective the authority is bound to | `project_org_reauthorize_objective`, ceilings unchanged (below) | the same event, decision `organization_objective_reauthorization` |
 | Scope approval | in the transaction that saves the specification (`finish_work_project_lifecycle`) | `control_work_project('approve')` on the exact saved hash, once the financial authority is current; the proposal is not published | `scope_standing_authorization_applied` |

@@ -557,6 +557,39 @@ test('a covered project starts at the platform terms, is authorized before the s
       await progress(await prepared(who, {...options, context: true}), who, 'context', CONTEXT, label + ': a project context');
     }
 
+    // ---- 7b. a conversation bound to the owner only after its project was created --------------------------------
+    const lateSql = read(files.filter(file => read(file).includes('function public.developer_standing_apply_project_terms(')).at(-1));
+    const newcomer = async () => { const who = await person(null); return {who, p: await create(who), bind: () => client.query('insert into standalone_owner_bindings(owner_id,actor_id,chat_id) values($1,$2,$3)', [owner, who.actor, who.chat])}; };
+    const [stuck, unboundLate, future] = [await newcomer(), await newcomer(), await newcomer()];
+    await stuck.bind();
+    await schedule(stuck.p.id);
+    assert.equal((await project(stuck.p.id)).token_allowance, 600000, 'the defect: authorized and covered, but at the column defaults');
+    const settledTerms = await newcomer();
+    await client.query("update work_projects set token_allowance=500000,budget_authorization_source='user_approved' where id=$1", [settledTerms.p.id]);
+    await settledTerms.bind();
+    await client.query(lateSql);
+    await client.query(lateSql);
+    const receives = async (p, label) => {
+      const now = await project(p.id), [applied, ...more] = await events(p.id, 'project_standing_terms_applied');
+      assert.equal(more.length, 0, label + ': once');
+      assert.equal(now.token_allowance, MAX_TOKENS, label); assert.equal(now.budget_authorization_source, 'user_approved', label);
+      assert.equal(now.deadline - now.created_at, YEAR * 1000, label);
+      assert.deepEqual([applied.data.decision, applied.data.prior.tokenAllowance], ['initial_project_terms', 600000], label);
+      const held = await authority(p.id), financial = (await events(p.id, 'organization_financial_authority')).at(-1);
+      assert.equal(financial.us, held.us, label + ': the record is the one of the current authority');
+      assert.deepEqual([held.owner_id, held.ceiling, held.objective_hash], [owner, String(CAP), digest(now)], label);
+      assert.deepEqual(financial.data.terms.limits, terms(now).limits, label);
+      assert.equal(Date.parse(financial.data.terms.deadline), now.deadline.getTime(), label);
+    };
+    await receives(stuck.p, 'a covered project under way');
+    await defaults(unboundLate.p, 'an uncovered project');
+    assert.equal((await project(settledTerms.p.id)).token_allowance, 500000, 'terms that were decided stay');
+    await future.bind();
+    assert.deepEqual(await schedule(future.p.id), {scheduled: true});
+    await receives(future.p, 'a project bound before its financial authority');
+    assert.equal((await events(future.p.id, 'organization_financial_authority')).length, 1);
+    await assert.rejects(service('select public.developer_standing_apply_project_terms($1)', [future.p.id]), /permission denied/);
+
     // ---- 8. a revoked standing authorization -----------------------------------------------------------------
     const later = await scoped(me), laterAmend = await prepared(me), laterContext = await prepared(me, {context: true});
     await revoke(row);
