@@ -23,8 +23,8 @@ test('acceptance executes actual browser interaction and fails a wrong rendered 
     assert.match(checks[1].detail, /expected value/);
   } finally { await new Promise(done => server.close(done)); }
 });
-test('a dropdown is chosen from and its choice read; a hidden dropdown or an absent option fails', { timeout: 150000 }, async () => {
-  const server = createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><html lang="en"><body style="background:#fff;color:#111"><label for="size">Size</label> <select id="size" style="font-size:18px;min-height:48px" onchange="document.querySelector(\'#state\').textContent=this.value"><option value="s">Small (default)</option><option value="l">Large</option><option value="x" hidden>Extra</option></select><p id="state">s</p><select id="hidden" style="display:none"><option>Unseen</option></select><select id="labelled" aria-label="Labelled" style="font-size:18px;min-height:48px"><option label="Shown">Not shown</option></select><select id="list" size="2" aria-label="List" style="font-size:18px"><option selected style="display:none">Invisible</option><option>Visible</option></select></body></html>'); });
+test('a dropdown is chosen from and its choice read; a hidden dropdown or an absent option fails', { timeout: 190000 }, async () => {
+  const server = createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><html lang="en"><body style="background:#fff;color:#111"><label for="size">Size</label> <select id="size" style="font-size:18px;min-height:48px" onchange="document.querySelector(\'#state\').textContent=this.value"><option value="s">Small (default)</option><option value="l">Large</option><option value="x" hidden>Extra</option><option value="y" style="visibility:hidden">Unseen</option><optgroup label="Old" style="display:none"><option value="z">Old</option></optgroup></select><p id="state">s</p><select id="hidden" style="display:none"><option>Unseen</option></select><select id="labelled" aria-label="Labelled" style="font-size:18px;min-height:48px"><option label="Shown">Not shown</option></select><select id="list" size="2" aria-label="List" style="font-size:18px"><option selected style="display:none">Invisible</option><option>Visible</option></select></body></html>'); });
   await new Promise(done => server.listen(0, '127.0.0.1', done));
   const read = (selector, value) => ({ action: 'expectText', selector, value }), choose = value => ({ action: 'fill', selector: '#size', value });
   try {
@@ -35,13 +35,15 @@ test('a dropdown is chosen from and its choice read; a hidden dropdown or an abs
       { name: 'hidden dropdown', steps: [read('#hidden option:checked', 'Unseen')] },
       { name: 'option offered', steps: [{ action: 'expectVisible', selector: '#size option[value="l"]' }] },
       { name: 'option withdrawn', steps: [{ action: 'expectVisible', selector: '#size option[value="x"]' }] },
+      { name: 'invisible option', steps: [{ action: 'expectVisible', selector: '#size option[value="y"]' }] },
+      { name: 'option of a hidden group', steps: [{ action: 'expectVisible', selector: '#size option[value="z"]' }] },
       { name: 'option of a hidden dropdown', steps: [{ action: 'expectVisible', selector: '#hidden option' }] },
       { name: 'displayed label', steps: [read('#labelled option:checked', 'Shown')] },
       { name: 'text that is not displayed', steps: [read('#labelled option:checked', 'Not shown')] },
       { name: 'hidden option of an open list', steps: [read('#list option:checked', 'Invisible')] },
       { name: 'absent option', steps: [choose('medium'), read('#state', 'medium')] },
-    ] }, origin(server), { timeout: 130000 });
-    assert.deepEqual(checks.map(c => c.passed), [true, true, false, false, true, false, false, true, false, false, false], JSON.stringify(checks));
+    ] }, origin(server), { timeout: 170000 });
+    assert.deepEqual(checks.map(c => c.passed), [true, true, false, false, true, false, false, false, false, true, false, false, false], JSON.stringify(checks));
   } finally { await new Promise(done => server.close(done)); }
 });
 test('a visible button is not clicked before its delayed client-side event handler loads', { timeout: 45000 }, async () => {

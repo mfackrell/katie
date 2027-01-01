@@ -262,7 +262,7 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
             let seen = target, read = () => target.innerText({ timeout: stepTimeout() });
             if (expecting || measuring) {
               await target.waitFor({ state: 'attached', timeout: stepTimeout() });
-              if (await target.evaluate(e => { const list = e.tagName === 'OPTION' && e.closest('select'); return Boolean(list) && !list.multiple && list.size <= 1 && (e.selected || getComputedStyle(e).display !== 'none' && !e.closest('optgroup[hidden]')); }, null, { timeout: stepTimeout() })) {
+              if (await target.evaluate(e => { const list = e.tagName === 'OPTION' && e.closest('select'); return Boolean(list) && !list.multiple && list.size <= 1 && (e.selected || [e, e.closest('optgroup')].every(part => !part || getComputedStyle(part).display !== 'none' && getComputedStyle(part).visibility === 'visible')); }, null, { timeout: stepTimeout() })) {
                 seen = target.locator('xpath=ancestor::select[1]');
                 read = () => target.evaluate(e => e.label, null, { timeout: stepTimeout() }); // what the dropdown displays
               }
