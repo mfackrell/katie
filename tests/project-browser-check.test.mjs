@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { localRequestAllowed, runScenarios, checkProject, networkBootstrap, projectNetworkNamespaceArgs } from '../scripts/project-browser-check.mjs';
 import { prepareTrustedChromium } from '../scripts/project-browser-engine.mjs';
 
+const origin = server => 'http://127.0.0.1:' + server.address().port;
 test('acceptance executes actual browser interaction and fails a wrong rendered expectation', { timeout: 60000 }, async () => {
   const server = createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><button id="move" onclick="document.querySelector(\'#state\').textContent=\'Moved\'">Move</button><p id="state">Waiting</p>'); });
   await new Promise(done => server.listen(0, '127.0.0.1', done));
@@ -20,6 +21,25 @@ test('acceptance executes actual browser interaction and fails a wrong rendered 
     const checks = await runScenarios(contract, origin, { timeout: 25000 });
     assert.equal(checks.length, 2); assert.equal(checks[0].passed, true); assert.equal(checks[1].passed, false);
     assert.match(checks[1].detail, /expected value/);
+  } finally { await new Promise(done => server.close(done)); }
+});
+test('a dropdown is chosen from and its choice read; a hidden dropdown or an absent option fails', { timeout: 120000 }, async () => {
+  const server = createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<!doctype html><html lang="en"><body style="background:#fff;color:#111"><label for="size">Size</label> <select id="size" style="font-size:18px;min-height:48px" onchange="document.querySelector(\'#state\').textContent=this.value"><option value="s">Small (default)</option><option value="l">Large</option></select><p id="state">s</p><select id="hidden" style="display:none"><option>Unseen</option></select><select id="labelled" aria-label="Labelled" style="font-size:18px;min-height:48px"><option label="Shown">Not shown</option></select><select id="list" size="2" aria-label="List" style="font-size:18px"><option selected style="display:none">Invisible</option><option>Visible</option></select></body></html>'); });
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const read = (selector, value) => ({ action: 'expectText', selector, value }), choose = value => ({ action: 'fill', selector: '#size', value });
+  try {
+    const checks = await runScenarios({ path: '/', scenarios: [
+      { name: 'by value', steps: [read('#size option:checked', 'Small (default)'), choose('l'), read('#size option:checked', 'Large'), read('#state', 'l')] },
+      { name: 'by text', steps: [choose('Large'), { action: 'expectVisible', selector: '#size option:checked' }, read('#state', 'l')] },
+      { name: 'wrong choice', steps: [choose('l'), read('#size option:checked', 'Small (default)')] },
+      { name: 'hidden dropdown', steps: [read('#hidden option:checked', 'Unseen')] },
+      { name: 'option not chosen', steps: [{ action: 'expectVisible', selector: '#size option[value="l"]' }] },
+      { name: 'displayed label', steps: [read('#labelled option:checked', 'Shown')] },
+      { name: 'text that is not displayed', steps: [read('#labelled option:checked', 'Not shown')] },
+      { name: 'hidden option of an open list', steps: [read('#list option:checked', 'Invisible')] },
+      { name: 'absent option', steps: [choose('medium'), read('#state', 'medium')] },
+    ] }, origin(server), { timeout: 110000 });
+    assert.deepEqual(checks.map(c => c.passed), [true, true, false, false, false, true, false, false, false], JSON.stringify(checks));
   } finally { await new Promise(done => server.close(done)); }
 });
 test('a visible button is not clicked before its delayed client-side event handler loads', { timeout: 45000 }, async () => {
