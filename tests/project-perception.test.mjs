@@ -379,6 +379,17 @@ test('a visible boundary alone settles an asserted container without further pic
  });
 });
 
+test('the options of an open list, whose text the browser draws itself, are measured like any other text',{timeout:60_000},async()=>{
+ const list=(style='',option='color:#111;background:#fff',after='')=>`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:24px;background:#fff;color:#111}select{font-size:18px;min-height:96px;width:240px;${style}}option{${option}}</style><select size="2"><option selected>Small (default)</option><option>Large</option></select>${after}`;
+ const both=async(p,view)=>[codes(await measure(p,'option:checked','expectText','Small (default)',view)),codes(await measure(p,'option:not(:checked)','expectText','Large',view))];
+ for(const view of [PORTRAIT,DESKTOP])await withPage(view,list(),async p=>{
+  assert.deepEqual(await both(p,view),[[],[]]);
+  assert.ok((await measure(p,'option:checked','expectText','Small (default)',view)).metrics.text.contrast>15,'its own contrast is measured');
+ });
+ for(const [name,html] of [['too pale',list('','color:#bbb;background:#fff')],['faded',list('opacity:.1')],['in the colour of the list',list('','color:#fff;background:#fff')],['covered',list('',undefined,'<div style="position:fixed;inset:0;background:#fff"></div>')]])
+  await withPage(PORTRAIT,html,async p=>{for(const found of await both(p))assert.notDeepEqual(found,[],name);});
+});
+
 // ---- the rendered page audit ----
 const audit=(page,view,options)=>inspectVisualPage(page,view,options);
 test('page audit: empty controls are judged by what is painted, not by declared styles',{timeout:60_000},async()=>{
