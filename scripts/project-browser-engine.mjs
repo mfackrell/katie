@@ -256,16 +256,27 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
             const expecting = step.action === 'expectVisible' || step.action === 'expectText';
             // Operated targets are measured before the action, so they too
             // must first be visible (the action itself waits for the same).
-            if (expecting || measuring) await target.waitFor({ state: 'visible', timeout: stepTimeout() });
+            // A closed dropdown shows its chosen option in the box of the dropdown itself:
+            // that box is what a person sees, so it is what must be visible and readable.
+            let seen = target;
+            if (expecting || measuring) {
+              await target.waitFor({ state: 'attached', timeout: stepTimeout() });
+              if (await target.evaluate(e => e.tagName === 'OPTION' && e.selected, null, { timeout: stepTimeout() })) seen = target.locator('xpath=ancestor::select[1]');
+              await seen.waitFor({ state: 'visible', timeout: stepTimeout() });
+            }
             if (step.action === 'expectText') {
               // Retry actual rendered text without executing model-supplied JS.
               const until = Date.now() + stepTimeout();
               while ((await target.innerText({ timeout: stepTimeout() })).trim() !== step.value && Date.now() < until) await new Promise(r => setTimeout(r, 50));
               if ((await target.innerText({ timeout: stepTimeout() })).trim() !== step.value) throw Error('Rendered text does not equal approved expected value');
             }
-            if (measuring) audited = await perceive(target, step, expecting);
+            if (measuring) audited = await perceive(seen, step, expecting);
             if (step.action === 'click') await target.click({ timeout: stepTimeout() });
-            if (step.action === 'fill') await target.fill(step.value, { timeout: stepTimeout() });
+            if (step.action === 'fill') {
+              // A dropdown takes one of its options, by value or text, as in the live check.
+              if (await target.evaluate(e => e.tagName === 'SELECT', null, { timeout: stepTimeout() })) await target.selectOption(step.value, { timeout: stepTimeout() });
+              else await target.fill(step.value, { timeout: stepTimeout() });
+            }
             if (expecting) assertions++;
           }
           if (!localRequestAllowed(page.url(), origin)) throw Error('Navigation escaped local origin');
