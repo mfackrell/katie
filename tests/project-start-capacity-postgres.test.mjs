@@ -17,7 +17,7 @@ const read = file => readFileSync(file, 'utf8');
 const FILES = ['tests/fixtures/negative-outcomes-release.sql', NEGATIVE_OUTCOMES, 'tests/fixtures/negative-outcomes-scenarios.sql',
   'tests/fixtures/start-capacity-schema.sql', 'supabase/migrations/20261222110000_start_capacity.sql'];
 // The scan that asks the server for its measurements, as its migration defines it.
-const SCAN = read('supabase/migrations/20261220040000_standing_recovery_precision.sql').match(/create or replace function public\.project_standing_resume_due\(\)[\s\S]*?\nend \$(\w*)\$;/)[0];
+const SCAN = read('supabase/migrations/20270101130000_repeated_failures_stop.sql').match(/create or replace function public\.project_standing_resume_due\(p_release text default null\)[\s\S]*?\nend \$(\w*)\$;/)[0];
 const DEFINITIONS = read('supabase/migrations/20261229190000_definition_of_done.sql').match(/create table if not exists public\.project_definitions\([\s\S]*?\n\);/)[0];
 const BUILD = 'c'.repeat(40), HEAD = '7'.repeat(40), PROFILES = ['software', 'game'];
 

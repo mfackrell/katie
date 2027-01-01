@@ -12,7 +12,7 @@ const MARGIN=Number(/const RUN_CLOCK_MARGIN_MS=([0-9_]+);/.exec(source)[1].repla
 const start=source.indexOf('\n}\n',source.indexOf('async function continueDelivery('))+3;
 const end=source.indexOf('// Gate for an approval issued by a delivery authorization',start);
 assert.ok(start>3&&end>start,'the lost-dispatch check is sliceable');
-const body=stripTypeScriptTypes(source.slice(start,end));
+const body=stripTypeScriptTypes(source.slice(start,end).replace(/^export /gm,''));
 
 // The repository's listing: `created` is an inclusive range (or a lower bound), `event` filters when given, and
 // the total counts every match while one page serves at most `per_page` of them, newest first.

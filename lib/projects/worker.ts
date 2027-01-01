@@ -5,7 +5,7 @@ import { Octokit } from '@octokit/rest';
 import { getSupabaseAdminClient } from '@/lib/data/supabase/admin';
 import { readMission } from '@/lib/missions/store';
 import { readTask } from '@/lib/agents/store';
-import {developmentPreview,dispatchOwnerRenewedNativeDevelopment,maintainDeliveryAuthorizations,projectAcceptanceSchema,reconcileDevelopment,retryImmutableProjectVerification} from '@/lib/agents/development';
+import {changedOperationFiles,developmentPreview,dispatchOwnerRenewedNativeDevelopment,maintainDeliveryAuthorizations,projectAcceptanceSchema,reconcileDevelopment,retryImmutableProjectVerification} from '@/lib/agents/development';
 import { parseJSON } from '@/lib/missions/types';
 import { validateProjectPlan, requireDefinition, statementsOf, digest, projectPlanSchema, singleIncrement } from './contract';
 import {projectAssessmentEvidence} from './game-evidence';
@@ -686,7 +686,8 @@ export async function runProjectBatch(progressed?:()=>Promise<unknown>) {
     // on this server's own measurement, without a model call: a manager's evidence and a start that did not fit.
     await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb,
         request=>preflightManagementContext(request.projectId,request.managerId,undefined,request.assignmentId),
-        (message,detail)=>console.warn('[Projects] '+message,detail),measureStoppedStart))
+        (message,detail)=>console.warn('[Projects] '+message,detail),measureStoppedStart,undefined,
+        (from,to)=>changedOperationFiles({kind:'stop',phase:'management',cause:'',signature:'management',releaseSha:from},to)))
       .then(rounds=>{for(const round of rounds)console.info('[Projects] Standing retry started',{project:round.projectId,kind:round.kind,manager:round.managerId,round:round.round});})
       .catch(error=>{console.error('[Projects] Standing management retry failed',error instanceof Error?error.message:'Unknown failure');});
  })();

@@ -587,7 +587,11 @@ try{
   // Without a result of its stages the verifier ended in its own preparation. Stages that stayed open are named by the lifecycle.
   if(!structured){
    let marker=null;try{marker=JSON.parse(readFileSync(failure,'utf8'));}catch{/* the verifier wrote none */}
-   if(code===3||marker?.kind==='infrastructure')denied('deterministic verification infrastructure failed before candidate tests: '+String(marker?.stage??'preparation').slice(0,60));
+   if(code===3||marker?.kind==='infrastructure'){
+    // The verifier's last words name the cause. Without them the same stop would look alike whatever went wrong.
+    const cause=result.detail.split('\n').map(line=>line.trim()).filter(Boolean).at(-1)?.slice(0,240);
+    denied('deterministic verification infrastructure failed before candidate tests: '+String(marker?.stage??'preparation').slice(0,60)+(cause?': '+cause:''));
+   }
   }
   return result;
  };

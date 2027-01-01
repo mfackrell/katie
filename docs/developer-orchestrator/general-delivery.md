@@ -559,9 +559,8 @@ plan refuses it too.
   a checkpoint that recorded "no progress" is refused by the approval that
   recorded it and attempted again, from a fresh verification, only under newly
   issued authority. In a covered project that authority is a new plan decided
-  under the standing authorization; plans in a row whose runs changed nothing
-  are spaced like lost dispatches ("Dispatches in a row that leave the task
-  where it was" below).
+  under the standing authorization, and the same failure is not followed twice
+  ("The same failure twice" below).
 
 ### A task that never ran
 
@@ -675,24 +674,36 @@ another commit than the claimed release, or the run stops before it receives its
 - GitHub may deliver the event of an earlier dispatch late. The dispatcher records which event starts the run of a
   repeated dispatch (`external.developerDispatchEvent`); the coding host refuses, before it asks for the grant, a run
   that another event started. The grant stays with the run the task waits for.
-- Dispatches in a row that leave the task where it was are spaced: a dispatch that ended without a grant, and a
-  granted run after which the next approval starts from the same source, phase and next step. What the latest run left
-  behind is recorded only with the next approval; until then it counts like the run before it, whatever kind of stop it
-  reported: a repair without progress is spaced like a failure outside the work. The first one is followed at once.
-  Before a wait after a granted run begins, the upkeep authenticates once where that run left the task. A run that
-  saved other source or finished a step is followed without a wait; when its record cannot be read, the wait stands.
-  Before each further attempt for the same release the upkeep waits, counted from the claim of the latest one:
-  `upkeep.proposalRetrySeconds`, doubling up to `upkeep.proposalRetryMaxSeconds` (`fruitlessDispatchWait` in
-  lib/projects/delivery-impediments.ts). The wait always ends, a run that brought the task forward starts the count
-  again, and the first attempt under another release never waits. A dispatch for which no workflow run was ever
-  created adds no wait: its loss was found only after `upkeep.lostDispatchSeconds`. Each wait is recorded once with
-  the time of the next attempt (event `developer_native_dispatch_paused`) and stated in the task's detail. A history
-  that cannot be read decides nothing: the pass leaves the task alone.
+- **The same failure twice.** Every dispatch that ends without finishing its task is recorded once
+  (`developer_native_dispatch_failed`: kind, phase, cause, a signature without commits, times and other numbers that
+  differ by occurrence, whether the work moved on, release and run). Before a blocked task is followed by another run,
+  by whichever way, the upkeep reads the project's row of recorded failures (`standsOnFailure` in
+  lib/agents/development.ts, `repeatedFailures` in lib/projects/delivery-impediments.ts):
+  - The first failure is followed at once by one retry.
+  - The same failure a second time, also with others in between, or three runs in a row that changed nothing whatever
+    they said, stops the project. The row belongs to the project: a new dispatch, plan, task, process or release does
+    not start it again. A run that succeeded or brought the work forward does, except that new code cannot repair a
+    testing environment that failed before it looked at the code.
+  - A stopped project gets exactly one further attempt for each changed condition, which is recorded
+    (`developer_native_condition_changed`): a release in which files that the failed operation runs on differ
+    (`operationFile`; compared between the release it failed on and the running one), or the owner's "continue" after the
+    latest failure (`project_retry_held_failure`). A comparison or a history that cannot be read is no permission.
+  - The stop is stated by `project_hold_failure`: the project's status becomes `blocked`, its detail and its impediment
+    name the blocker, the last progress and the next action, and the owner is told once per blocker. The saved work, the
+    checkpoint, the plan and every limit stay as they were. No manager, planning or development session is opened for it,
+    because only running projects are taken up; when the next step is the manager's decision, the project is running again
+    for it. When the project goes on, it says so and the impediment is removed.
+  - An impediment that keeps the next run from being prepared states the same from its second time on, a missing
+    release or a run's late evidence from its third. That step only
+    reads; it is looked at again after its delay (`upkeep.proposalRetrySeconds`, doubling), without a model call.
+  A testing environment that failed before the candidate's tests names its cause in the stop detail: the verifier's last
+  words follow "failed before candidate tests". Tests: `tests/delivery-upkeep-pass.test.mjs`,
+  `tests/repeated-failures-postgres.test.mjs`, `tests/project-verifier-environment.test.mjs`.
 - An account that cannot pay ends every run the same way. When the provider names that cause (`providerCreditExhausted`
   in scripts/benchmark/native-run-policy.mjs: credit used up, or a spending or usage limit reached), the run asks
   nothing again: its one request keeps its reservation like every request of unknown use, the checkpoint is saved, and
   the stop says `NATIVE_PROVIDER_CREDIT_EXHAUSTED` with the provider's code. The upkeep then pauses the task
-  (`creditStillMissing` in lib/agents/development.ts): it tells the owner once in the project's conversation, dispatches
+  (`creditStillMissing` in lib/agents/development.ts): the project is shown as blocked (`project_hold_failure`), the owner is told once, it dispatches
   no run, and every `upkeep.proposalRetrySeconds` starts the workflow `provider-credit-check.yml`, which asks the
   provider for one tiny answer with the key of the coding runs, because a free token count succeeds without credit.
   Each look is recorded (`developer_native_dispatch_paused`, reason `provider_credit`); while they go on, the step stays
@@ -780,8 +791,8 @@ the last work that can be authenticated: the work the run itself saved, or else 
   call that was never answered is settled at its full reservation ("A call whose outcome stayed unknown", section 6). A
   continuable stop goes on under the same decision with the next ordinal. A stop without a type, or a plan without a
   further run, needs a new decision, which the standing authorization gives like any other. After a run that leaves
-  nothing it takes an hour before the next one can start. The second such run in a row is spaced like every dispatch that
-  achieves nothing (previous section), and the number of runs of every plan is bounded.
+  nothing it takes an hour before the next one can start. The second such run in a row stops the project like every
+  failure that repeats (previous section), and the number of runs of every plan is bounded.
 
 Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.test.mjs`,
 `tests/native-run-without-record.test.mjs`, `tests/run-without-record-workflow.test.mjs`,
@@ -1182,7 +1193,7 @@ resolve exceptions, commission the next step). When one ends without a decision:
   scheduler pass `project_standing_resume_due` offers every blocked covered
   project to `project_standing_resume`, which names the stop from what stopped
   the project, waits five minutes for the first round and twice as long for each
-  further round, up to an hour, and records the round with its name
+  further round, up to an hour, and records the round with its name and release
   (`standing_management_retry` for the two management stops,
   `standing_project_retry` for the others). A project without a standing
   authorization stays blocked for its owner, as before. The named stops of a
@@ -1190,6 +1201,15 @@ resolve exceptions, commission the next step). When one ends without a decision:
   once when its recorded project state changes and otherwise by the same
   rounds; every other one only when its recorded project state changes, never
   by the rounds alone.
+- **A stop that comes back unchanged is held.** When the same stop follows a
+  round, or a third round brought no progress, no further round starts
+  (`project_hold_failure`, "The same failure twice" above). The next one needs a
+  changed condition: a release that changed the step (the server attests the
+  changed files, `StandingChanges`), a saved project state that changed while it
+  stood still, or the owner's word. That a mission started is no progress; a
+  round without a recorded release is followed by one that records it; evidence
+  is measured first, and another size is another condition. `start_capacity`, `usage_over_reservation`
+  and `plan_refused` keep their own measured conditions.
 
   | Stop | What stopped the project | What the resume does |
   |---|---|---|

@@ -18,7 +18,10 @@ const compile=text=>ts.transpileModule(text,{compilerOptions:{target:ts.ScriptTa
 const APPROVAL_POSITION=vm.runInNewContext(compile(source.match(/^const APPROVAL_POSITION=[\s\S]*?;\n/m)[0])+';APPROVAL_POSITION');
 const start=source.indexOf('export async function maintainDeliveryAuthorizations(){'),end=source.indexOf('\nasync function repository(task: AgentTask) {',start);
 assert.ok(start>0&&end>start,'the upkeep is sliceable');
-const upkeepCode=compile(source.slice(start,end).replace('export async function','async function'))+';maintainDeliveryAuthorizations';
+const ruleStart=source.indexOf('// How the claimed dispatch of a blocked task ended'),ruleEnd=source.indexOf('// Whether a task whose latest run the provider refused');
+const judge=source.indexOf('async function standsOnFailure('),listing=source.indexOf('// The files of the failed operation that differ');
+assert.ok(ruleStart>0&&listing>ruleStart&&judge>listing&&ruleEnd>judge,'the rule for repeated failures is sliceable');
+const upkeepCode=compile(source.slice(ruleStart,listing)+source.slice(judge,ruleEnd)+source.slice(start,end).replace('export async function','async function'))+';maintainDeliveryAuthorizations';
 
 // The pass runs on a clock of its own, so that what it reads first in a given minute is known.
 const NOW=Date.UTC(2026,11,1,12,0,0),MINUTE=60_000;
@@ -31,20 +34,20 @@ const needsOwner={state:'none',stale:false,capacity:null,snapshotHash:'h'.repeat
 // tasks: agent_tasks rows. approvals: newest first, as the pass orders them. coverage: true, false, or null when the
 // standing authorization cannot be read. ungranted: ids of approvals for which nothing was granted. live: what the
 // database answers about a task's authority (by task id; every other task needs a decision because its window ended).
-// claims: the recorded dispatch claims of a task (by task id, newest first), or null when they cannot be read; losses:
-// the same for the dispatches found lost. impediment: the latest recorded one of a task (by task id). qualified: what
+// claims: the recorded dispatch claims of a task (by task id, newest first), or null when they cannot be read; impediment: the latest recorded one of a task (by task id). qualified: what
 // the check of the running release answers (a commit, null, or an error it throws). ended: the tasks whose granted run
 // the look finds over, or null when the repository cannot be read. runs: what the database knows about the granted runs
-// of a task (by task id; an Error is a failed read). pauses: the recorded waits of a task, like claims. saved: the
+// of a task (by task id; an Error is a failed read). saved: the
 // position a stopped task goes on from (by task id; an Error is a failed read). refused: the error a
 // continuation meets; goingOn: the tasks that went on in the meantime.
 // plans: the plan the newest approval of a task holds (by task id).
-function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,ended=[],runs={},limits=policy,now=NOW,live={},plans={},claims={},losses={},pauses={},saved={},refused=null,goingOn=[],impediment={},qualified=null,release='c'.repeat(40),unpaid={}}){
- const seen={savedReads:[],pauseReads:[],statuses:null,live:[],proposed:[],continued:[],coverageAsked:0,lostChecks:[],runLooks:[],grantReads:[],impediments:[],named:[],claimReads:[],lossReads:[],paused:[],credit:[],committed:[],releaseAsked:0};
+function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,ended=[],runs={},limits=policy,now=NOW,live={},plans={},claims={},saved={},refused=null,goingOn=[],impediment={},qualified=null,release='c'.repeat(40),unpaid={},failures=[],words=[],changed=[],others={}}){
+ const seen={failures:[],changes:[],held:[],compared:[],savedReads:[],statuses:null,live:[],proposed:[],continued:[],coverageAsked:0,lostChecks:[],runLooks:[],grantReads:[],impediments:[],named:[],claimReads:[],credit:[],committed:[],releaseAsked:0};
  const answer=(table,calls)=>{
   const where=(kind,column)=>calls.find(call=>call[0]===kind&&call[1]===column)?.[2];
   if(table==='work_projects')return {data:[{id:'project',active_mission_id:'mission'}],error:null};
   if(table==='mission_assignments')return {data:tasks.map(task=>({id:task.id})),error:null};
+  if(table==='agent_tasks'&&!where('in','status'))return {data:where('in','id').map(id=>tasks.find(task=>task.id===id)??{id,status:others[id]??'blocked'}),error:null};
   if(table==='agent_tasks'){seen.statuses=where('in','status');return {data:tasks.filter(task=>where('in','id').includes(task.id)&&seen.statuses.includes(task.status)).map(task=>structuredClone(task)),error:null};}
   if(table==='benchmark_native_spending_approvals'){
    const id=where('eq','id');
@@ -53,10 +56,11 @@ function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,ended=[],ru
    return {data:approvals.filter(approval=>where('in','task_id').includes(approval.task_id)),error:null};
   }
   if(table==='project_events'){
-   const event=where('eq','event'),recorded={developer_native_dispatch_claimed:[claims,seen.claimReads],developer_native_dispatch_lost:[losses,seen.lossReads],developer_native_dispatch_paused:[pauses,seen.pauseReads]}[event];
-   assert.equal(where('eq','project_id'),'project');assert.ok(recorded,event);
-   const task=where('eq','data->>taskId'),rows=recorded[0][task]===undefined?[]:recorded[0][task];
-   recorded[1].push(task);
+   // The failure history belongs to the project: claims, recorded failures and the owner's words, newest first.
+   assert.equal(where('eq','project_id'),'project');assert.equal(where('eq','data->>taskId'),undefined);
+   const event=where('eq','event'),lists=Object.values(claims);
+   const rows={developer_native_dispatch_claimed:lists.includes(null)?null:lists.flat().sort((a,b)=>b.created_at.localeCompare(a.created_at)),developer_native_dispatch_failed:failures,resume:words}[event];
+   assert.ok(rows!==undefined,event);if(event==='developer_native_dispatch_claimed')seen.claimReads.push('project');
    return rows===null?{data:null,error:{message:'unavailable'}}:{data:rows.slice(0,calls.find(call=>call[0]==='limit')[1]),error:null};
   }
   throw Error('unexpected table '+table);
@@ -84,12 +88,13 @@ function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,ended=[],ru
   RUN_EVIDENCE_PENDING:impediments.RUN_EVIDENCE_PENDING,grantedRuns:async id=>{if(runs[id] instanceof Error)throw runs[id];return runs[id]??null;},
   endsWithDeployment:impediments.endsWithDeployment,qualifiedOrdinaryDevelopmentRelease:async()=>{seen.releaseAsked++;if(qualified instanceof Error)throw qualified;return qualified;},
   continueDelivery:async input=>{seen.continued.push(input.taskId);if(refused)throw refused;return {state:'continued'};},goesOn:async id=>goingOn.includes(id),
-  movedPosition:impediments.movedPosition,DISPATCH_PAUSE_EVENT:impediments.DISPATCH_PAUSE_EVENT,stoppedPosition:async task=>{seen.savedReads.push(task);if(saved[task] instanceof Error)throw saved[task];return saved[task]??null;},
+  movedPosition:impediments.movedPosition,DISPATCH_FAILURE_EVENT:impediments.DISPATCH_FAILURE_EVENT,failureSignature:impediments.failureSignature,repeatedFailures:impediments.repeatedFailures,standsStill:impediments.standsStill,repeatedFailureHold:impediments.repeatedFailureHold,
+  recordDispatchFailure:async(project,failure)=>{seen.failures.push({...failure});},recordConditionChange:async(project,failure,change)=>{seen.changes.push([failure.approvalId,{...change}]);},
+  holdProject:async input=>{seen.held.push({...input});},changedOperationFiles:async(failure,to)=>{seen.compared.push([failure.releaseSha,to]);if(changed instanceof Error)throw changed;return changed;},stoppedPosition:async task=>{seen.savedReads.push(task);if(saved[task] instanceof Error)throw saved[task];return saved[task]??null;},
   prepareLifecycleOwnerProposal:async id=>{seen.proposed.push(id);return {state:'none',reasons:[]};},
-  fruitlessDispatchWait:impediments.fruitlessDispatchWait,samePosition:impediments.samePosition,DISPATCH_CLAIMS_READ,APPROVAL_POSITION,DISPATCH_LOST_EVENT:impediments.DISPATCH_LOST_EVENT,
+  DISPATCH_CLAIMS_READ,APPROVAL_POSITION,DISPATCH_LOST_EVENT:impediments.DISPATCH_LOST_EVENT,
   impedimentOf:impediments.impedimentOf,LifecycleImpediment:impediments.LifecycleImpediment,databaseMessage:impediments.databaseMessage,
   creditStillMissing:async(task,project,approvalId,code)=>{seen.credit.push([task.id,project,approvalId,code]);if(unpaid[task.id] instanceof Error)throw unpaid[task.id];return unpaid[task.id]===true;},
-  recordDispatchPause:async input=>{seen.paused.push({...input});return true;},
   recordLifecycleImpediment:async input=>{seen.impediments.push([input.taskId,input.impediment.reason]);return true;},
   dispatchUngranted:async id=>{seen.grantReads.push(id);return ungranted.includes(id);},
   readTask:async id=>({...structuredClone(tasks.find(task=>task.id===id)),updated_at:'2026-12-01T00:00:00.000Z'}),
@@ -303,64 +308,6 @@ test('two approvals start from the same saved position only while source, phase 
  }
 });
 
-test('a granted run that left the task where it was counts like a dispatch that started nothing',async()=>{
- const release='c'.repeat(40),SECOND=1000,before=policy.proposalRetrySeconds;
- const claim=(approvalId,seconds)=>({data:{approvalId,taskId:'t',releaseSha:release},created_at:new Date(NOW-seconds*SECOND).toISOString()});
- const run=async({stop='infrastructure',positions,granted=true,losses=[]})=>{
-  // positions: where each run started, newest first; the newest approval's own run is the latest claim.
-  const approvals=positions.map((position,index)=>approval('a'+(positions.length-index),'t',{deadline:index?past:future,consumed_at:granted?past:null,...position}));
-  const task={...claimed('t','a'+positions.length,'blocked')};task.external={...task.external,receipt:{outcome:'BLOCKED',run_id:5,stop}};
-  const h=pass({tasks:[task],approvals,claims:{t:positions.map((_,index)=>claim('a'+(positions.length-index),1+index*20000))},losses:{t:losses}});
-  await h.summary;return {proposed:h.seen.proposed,wait:h.seen.paused.length?(Date.parse(h.seen.paused[0].nextAttemptAt)-NOW)/SECOND:0};
- };
- // Two runs in a row ended outside the work and the second started where the first did: the third attempt waits.
- assert.deepEqual(await run({positions:[start0,start0]}),{proposed:[],wait:before-1});
- assert.deepEqual(await run({positions:[untouched,start0]}),{proposed:[],wait:before-1},'the clean boundary of a run that changed nothing is where it started');
- assert.deepEqual(await run({positions:[candidate(),candidate(),candidate()]}),{proposed:[],wait:2*before-1});
- // What the latest run left behind is known only once the next approval exists. Until then it counts like the one before
- // it, whatever stopped it: a repair that changes nothing ends every run in the same way, and each is followed by a new plan.
- for(const stop of ['no_progress','plan_exhausted','scope_or_authority','run_time_exhausted','capacity_not_guaranteed',null]){
-  assert.deepEqual(await run({positions:[start0,start0],stop}),{proposed:[],wait:before-1},String(stop));
-  assert.deepEqual(await run({positions:[candidate('repair'),candidate('repair'),candidate('repair'),start0],stop}),{proposed:[],wait:2*before-1},stop+': the first run saved source, the others changed nothing');
-  assert.deepEqual(await run({positions:[candidate('repair'),start0],stop}),{proposed:['t'],wait:0},stop+': the run before it saved source');
-  assert.deepEqual(await run({positions:[start0],stop}),{proposed:['t'],wait:0},stop+': the first one is followed at once');
- }
- // One such run is followed at once, and so is a run that brought the task forward.
- assert.deepEqual(await run({positions:[start0]}),{proposed:['t'],wait:0});
- assert.deepEqual(await run({positions:[unfinished(),start0]}),{proposed:['t'],wait:0},'the first of the two saved source');
- assert.deepEqual(await run({positions:[candidate('final-review'),candidate('review')]}),{proposed:['t'],wait:0},'the first of the two finished a step');
- // Runs without a grant and granted runs that changed nothing make one row.
- assert.deepEqual(await run({positions:[{...start0,consumed_at:null},start0]}),{proposed:[],wait:before-1});
- assert.deepEqual(await run({positions:[start0,{...start0,consumed_at:null}]}),{proposed:[],wait:before-1});
-});
-
-test('before a wait begins, the position the latest granted run left is read once: a run that moved on is followed at once',async()=>{
- const release='c'.repeat(40),before=policy.proposalRetrySeconds;
- const claim=(approvalId,seconds)=>({data:{approvalId,taskId:'t',releaseSha:release},created_at:new Date(NOW-seconds*1000).toISOString()});
- const run=async({saved,starts=[start0,start0],pauses=[],granted=true})=>{
-  const approvals=starts.map((position,index)=>approval('a'+(starts.length-index),'t',{deadline:index?past:future,consumed_at:index||granted?past:null,...position}));
-  const h=pass({tasks:[claimed('t','a'+starts.length,'blocked')],approvals,claims:{t:starts.map((_,index)=>claim('a'+(starts.length-index),1+index*20000))},pauses:{t:pauses},...(saved===undefined?{}:{saved:{t:saved}})});
-  await h.summary;return {next:h.seen.proposed.length,waits:h.seen.paused.length?(Date.parse(h.seen.paused[0].nextAttemptAt)-NOW)/1000:0,read:h.seen.savedReads};
- };
- const waits={next:0,waits:before-1,read:['t']},follows={next:1,waits:0,read:['t']};
- assert.deepEqual(await run({saved:unfinished()}),follows,'it saved new source');
- assert.deepEqual(await run({saved:candidate('final-review'),starts:[candidate('review'),candidate('review')]}),follows,'it finished a step');
- assert.deepEqual(await run({saved:{...candidate('review'),checkpointSha:hex('9')},starts:[candidate('review'),candidate('review')]}),waits,'another commit of the same source and step is no progress');
- // The same position, an unknown one and an answer that cannot be read all wait, like before.
- for(const saved of [untouched,null,undefined,{},{...unfinished(),treeSha:null},Error('stored evidence unavailable')])assert.deepEqual(await run({saved}),waits,String(JSON.stringify(saved)));
- assert.deepEqual(await run({saved:unfinished(),starts:[{...unfinished(),treeSha:null},start0]}),{next:1,waits:0,read:[]},'the run before it moved on: no wait at all');
- // The recorded wait of this dispatch stands; one of an earlier dispatch says nothing about it. A dispatch without a grant saved nothing.
- const pause=approvalId=>({data:{taskId:'t',approvalId},created_at:past});
- assert.deepEqual(await run({saved:unfinished(),pauses:[pause('a2')]}),{...waits,read:[]});
- assert.deepEqual(await run({saved:unfinished(),pauses:[pause('a1')]}),follows);
- assert.deepEqual(await run({saved:unfinished(),granted:false}),{...waits,read:[]});
- assert.deepEqual(await run({saved:unfinished(),pauses:null}),{next:0,waits:0,read:[]},'an unread history leaves the task alone');
- // Each read is an authentication: together with the other actions it keeps the bound of one pass.
- const many=Array.from({length:policy.maxActionsPerPass+2},(_,index)=>'t'+index),starts=many.flatMap(id=>[approval(id+'-2',id,{deadline:future,consumed_at:past,...start0}),approval(id+'-1',id,{deadline:past,consumed_at:past,...start0})]);
- const h=pass({tasks:many.map(id=>claimed(id,id+'-2','blocked')),approvals:starts,claims:Object.fromEntries(many.map(id=>[id,[claim(id+'-2',1),claim(id+'-1',20001)]]))});
- await h.summary;assert.deepEqual([h.seen.savedReads.length,h.seen.paused.length],[policy.maxActionsPerPass,policy.maxActionsPerPass]);
-});
-
 test('the position a stopped task goes on from is read like the next approval records it',async()=>{
  const from=source.indexOf('async function stoppedPosition('),text=source.slice(from,source.indexOf('\n}\n',from)+3);
  const record={kind:'native-unverified-wip',version:2,checkpointSha:hex('e'),completedCheckpointSha:hex('f'),sourceTreeSha:hex('2'),phase:'repair',runId:'5',lastCompleted:{checkpointSha:hex('f'),adaptiveRepair:{nextAction:'review'}}};
@@ -379,26 +326,6 @@ test('a step that failed because the task went on in the meantime is no impedime
  for(const [goingOn,recorded] of [[[],[['t','continuation_refused']]],[['t'],[]],[['other'],[['t','continuation_refused']]]]){
   const h=pass({tasks,approvals,live,refused,goingOn});await h.summary;
   assert.deepEqual([h.seen.continued,h.seen.impediments],[['t'],recorded],String(goingOn));
- }
-});
-
-test('a dispatch for which no workflow run was ever created adds no wait and does not end the row',async()=>{
- const release='c'.repeat(40),SECOND=1000;
- const tasks=[claimed('t','a4','blocked')],approvals=['a4','a3','a2','a1'].map((id,index)=>approval(id,'t',{deadline:index?past:future,consumed_at:null}));
- const claim=(approvalId,seconds)=>({data:{approvalId,taskId:'t',releaseSha:release},created_at:new Date(NOW-seconds*SECOND).toISOString()});
- const lost=(approvalId,runs)=>({data:{approvalId,taskId:'t',runs},created_at:past});
- const run=async(claims,losses)=>{const h=pass({tasks,approvals,claims:{t:claims},losses:{t:losses}});await h.summary;return [h.seen.proposed.length,h.seen.paused.length];};
- const all=[claim('a4',1),claim('a3',3000),claim('a2',6000),claim('a1',9000)];
- assert.deepEqual(await run(all,all.map(row=>lost(row.data.approvalId,0))),[1,0],'each of them already took the time after which a dispatch counts as lost');
- assert.deepEqual(await run(all,all.map(row=>lost(row.data.approvalId,1))),[0,1],'a run that was created and never reported waits like any other');
- assert.deepEqual(await run(all,[]),[0,1]);
- assert.deepEqual(await run(all,[lost('a4',0)]),[1,0],'the latest dispatch created no run');
- assert.deepEqual(await run(all,[lost('a3',0)]),[0,1],'one of them in the middle leaves the row of the others as it is');
- assert.deepEqual(await run([claim('a4',1),claim('a3',3000),claim('a1',9000)],[lost('a3',0),lost('a1',0)]),[1,0],'only one of them created a run');
- // Both histories are read once per task; when either cannot be read the task is left alone.
- for(const [claims,losses] of [[null,[]],[all,null]]){
-  const h=pass({tasks,approvals,claims:{t:claims},losses:{t:losses}});await h.summary;
-  assert.deepEqual([h.seen.live,h.seen.proposed,h.seen.paused,h.seen.claimReads,h.seen.lossReads],[[],[],[],['t'],['t']]);
  }
 });
 
@@ -436,62 +363,87 @@ test('the wait for what an ended run left is over as soon as the database has re
  assert.equal(await tried(recorded(1,{snapshotHash:'f'.repeat(64)}),run(false)),1);
 });
 
-test('a task whose dispatches in a row ended without a grant waits longer before each further attempt',async()=>{
- const release='c'.repeat(40),SECOND=1000;
- const tasks=[claimed('t-denied','a3','blocked')],approvals=[approval('a3','t-denied',{deadline:future,consumed_at:null}),approval('a2','t-denied',{consumed_at:null}),approval('a1','t-denied',{consumed_at:past}),approval('a0','t-denied',{consumed_at:null})];
- const claim=(approvalId,seconds,releaseSha=release)=>({data:{approvalId,taskId:'t-denied',releaseSha},created_at:new Date(NOW-seconds*SECOND).toISOString()});
- const run=async(claims,change={})=>{const h=pass({tasks,approvals,claims:{'t-denied':claims},...change});const summary=await h.summary;return {...h.seen,summary};};
- const before=policy.proposalRetrySeconds;
- // Two dispatches in a row without a grant: nothing is read or prepared for the task until the wait is over.
- const waits=await run([claim('a3',before-1),claim('a2',before+5000),claim('a1',90000),claim('a0',95000)]);
- assert.deepEqual([waits.live,waits.proposed,waits.impediments,waits.summary.inspected],[[],[],[],0]);
- // The wait is recorded with the approval whose dispatch was the latest and the time of the next attempt.
- assert.deepEqual(waits.paused,[{taskId:'t-denied',projectId:'project',approvalId:'a3',nextAttemptAt:new Date(NOW+SECOND).toISOString()}]);
- assert.deepEqual((await run([claim('a3',before),claim('a2',before+5000),claim('a1',90000)])).proposed,['t-denied']);
- // The first one after a granted run is followed at once, and so is the first one under another release.
- assert.deepEqual((await run([claim('a3',1),claim('a1',5000)])).proposed,['t-denied']);
- assert.deepEqual((await run([claim('a3',1),claim('a2',5000)],{release:'d'.repeat(40)})).proposed,['t-denied']);
- // An approval that was not read ends the row; a history that cannot be read leaves the task alone.
- assert.deepEqual((await run([claim('a3',1),claim('unknown',5000)])).proposed,['t-denied']);
- const unread=await run(null);
- assert.deepEqual([unread.live,unread.proposed,unread.impediments,unread.paused],[[],[],[],[]],'an unread history names no time');
- // What the database allows under the same decision waits as well: every way forward sits behind the same gate.
- const next={...needsOwner,continuation:{eligible:true,reason:'lost_dispatch',ownerDecisionRequired:false,previousReleaseSha:release}};
- const continued=await run([claim('a3',before-1),claim('a2',before+5000)],{live:{'t-denied':next}});
- assert.deepEqual([continued.live,continued.continued],[[],[]]);
- assert.deepEqual((await run([claim('a3',before),claim('a2',before+5000)],{live:{'t-denied':next}})).continued,['t-denied']);
- // The history of a task that is not blocked after a claim is not read at all.
- const waitingTask=pass({tasks:[waiting('t-wait','a-wait')],approvals:[approval('a-wait','t-wait')],claims:{'t-wait':null}});
- await waitingTask.summary;
- assert.deepEqual([waitingTask.seen.claimReads,waitingTask.seen.proposed],[[],['t-wait']]);
+// The failure that repeated for hours on production: the same words five times, each run on its own approval.
+const ENVIRONMENT='NATIVE_HOST_DENIED: deterministic verification infrastructure failed before candidate tests: preparation: Error: Refusing to hide candidate artifacts';
+const RELEASE='c'.repeat(40);
+const stopped=(id,approvalId,{detail=ENVIRONMENT,phase='verification',stop='infrastructure'}={})=>({...claimed(id,approvalId,'blocked'),external:{...claimed(id,approvalId,'blocked').external,
+ runUrl:'https://github.com/owner/repo/actions/runs/5',receipt:{outcome:'BLOCKED',run_id:5,stop,stopDetail:{kind:stop,phase,detail}}}});
+const claimOf=(approvalId,minutes,taskId='t',releaseSha=RELEASE)=>({data:{approvalId,taskId,releaseSha},created_at:new Date(NOW-minutes*MINUTE).toISOString()});
+const failureOf=(approvalId,minutes,{detail=ENVIRONMENT,phase='verification',kind='infrastructure',moved=false,taskId='t',releaseSha=RELEASE}={})=>({created_at:new Date(NOW-minutes*MINUTE).toISOString(),
+ data:{taskId,approvalId,kind,phase,cause:detail,signature:impediments.failureSignature(kind,phase,detail),moved,releaseSha,runUrl:null}});
+const next={t:{...needsOwner,continuation:{eligible:true,reason:'infrastructure',ownerDecisionRequired:false,previousReleaseSha:RELEASE}}};
+const judged=async options=>{const h=pass({live:next,approvals:[approval('a2','t',{consumed_at:past,...candidate()}),approval('a1','t',{consumed_at:past,...candidate()})],tasks:[stopped('t','a2')],...options});await h.summary;
+ return {...h.seen,went:h.seen.continued.length+h.seen.proposed.length};};
+
+test('a transient failure is followed at once by one retry; the same failure again stops the project with its cause',async()=>{
+ const first=await judged({tasks:[stopped('t','a1')],claims:{t:[claimOf('a1',5)]}});
+ assert.deepEqual([first.went,first.held],[1,[]],'the first one may be transient');
+ assert.deepEqual(first.failures.map(failure=>[failure.approvalId,failure.phase,failure.moved,failure.releaseSha,failure.cause]),[['a1','verification',false,RELEASE,ENVIRONMENT]],'and is recorded, whatever follows');
+ const second=await judged({claims:{t:[claimOf('a2',5),claimOf('a1',60)]},failures:[failureOf('a1',50)]});
+ assert.deepEqual([second.went,second.live,second.impediments,second.held.length],[0,[],[],1],'nothing is read, prepared or dispatched');
+ const [held]=second.held;
+ assert.match(held.blocker,/testing environment failed before any test of the project ran, 2 times in the same way: .*Refusing to hide candidate artifacts/);
+ assert.match(held.progress,new RegExp('commit '+'f'.repeat(12)));assert.match(held.next,/finished code is kept and is not written again.*Nothing is tried again before that.*continue/s);
+ // However often the pass runs again, it stays so, without another record.
+ const again=await judged({claims:{t:[claimOf('a2',5),claimOf('a1',60)]},failures:[failureOf('a2',4),failureOf('a1',50)],now:NOW+600*MINUTE});
+ assert.deepEqual([again.went,again.failures],[0,[]]);
+ // A history that cannot be read is no permission.
+ assert.equal((await judged({claims:{t:null}})).went,0);
 });
 
-test('the wait after fruitless dispatches doubles, ends, and starts again after a run that achieved something or a release',()=>{
- const {fruitlessDispatchWait,retryDelaySeconds}=impediments,release='c'.repeat(40),other='d'.repeat(40);
- const denied=(count,releaseSha=release)=>Array.from({length:count},(_,index)=>({claimedAt:NOW-index*MINUTE,releaseSha,ran:true,fruitless:true}));
- const granted={claimedAt:NOW-9*MINUTE,releaseSha:release,ran:true,fruitless:false},unsent={...granted,ran:false,fruitless:true};
- assert.equal(fruitlessDispatchWait([],release,NOW),0);
- assert.equal(fruitlessDispatchWait([granted,...denied(5)],release,NOW),0,'the latest dispatch achieved something');
- const open=(releaseSha=release)=>({...denied(1,releaseSha)[0],fruitless:null});
- assert.equal(fruitlessDispatchWait([open(),...denied(4)],release,NOW),fruitlessDispatchWait(denied(5),release,NOW),'an unknown result counts like the dispatch before it');
- for(const before of [[],[granted],[unsent],denied(3,other),[open(),...denied(3)]])
-  assert.equal(fruitlessDispatchWait([open(),...before],release,NOW),0,JSON.stringify(before.slice(0,1)));
- assert.equal(fruitlessDispatchWait([unsent,...denied(5)],release,NOW),0,'no workflow run was created for the latest dispatch');
- assert.equal(fruitlessDispatchWait([...denied(2),unsent,...denied(1)],release,NOW),fruitlessDispatchWait(denied(3),release,NOW),'one without a workflow run is not counted and ends nothing');
- assert.equal(fruitlessDispatchWait(denied(1),release,NOW),0,'the first one is followed at once');
- for(let count=2;count<=DISPATCH_CLAIMS_READ;count++){
-  const wait=fruitlessDispatchWait(denied(count),release,NOW);
-  assert.equal(wait,Math.min(policy.proposalRetryMaxSeconds,policy.proposalRetrySeconds*2**(count-2))*1000,String(count));
-  assert.equal(wait,retryDelaySeconds(count-1)*1000);
-  assert.equal(fruitlessDispatchWait(denied(count),release,NOW+wait),0,'it always ends');
-  assert.equal(fruitlessDispatchWait(denied(count),release,NOW+wait-1),1);
+test('no new dispatch, task, restart or unrelated release starts the count again',async()=>{
+ // Another task of the project with an approval of its own.
+ const other=await judged({tasks:[stopped('t','a2')],claims:{t:[claimOf('a2',5)],old:[claimOf('b1',90,'old')]},failures:[failureOf('b1',80,{taskId:'old'})]});
+ assert.deepEqual([other.went,other.held.length],[0,1]);
+ // Another release that changed nothing the operation runs on, or one that cannot be compared.
+ for(const changed of [[],Error('GitHub cannot be read')]){
+  const release=await judged({release:'d'.repeat(40),changed,claims:{t:[claimOf('a2',5),claimOf('a1',60)]},failures:[failureOf('a1',50)]});
+  assert.deepEqual([release.went,release.held.length,release.compared],[0,1,[[RELEASE,'d'.repeat(40)]]]);
  }
- assert.equal(fruitlessDispatchWait(denied(DISPATCH_CLAIMS_READ),release,NOW),policy.proposalRetryMaxSeconds*1000,'the claims read are enough for the longest wait');
- assert.equal(fruitlessDispatchWait([...denied(2),granted,...denied(6)],release,NOW),fruitlessDispatchWait(denied(2),release,NOW),'an achievement starts a new row');
- assert.equal(fruitlessDispatchWait([...denied(2),...denied(6,other)],release,NOW),fruitlessDispatchWait(denied(2),release,NOW),'so does a release');
- assert.equal(fruitlessDispatchWait(denied(6,other),release,NOW),0,'the first attempt under another release never waits');
- assert.equal(fruitlessDispatchWait(denied(3),null,NOW),fruitlessDispatchWait(denied(3),release,NOW),'an unknown release does not shorten it');
- assert.equal(fruitlessDispatchWait([{...denied(1)[0],claimedAt:NaN},...denied(4)],release,NOW),0,'a claim without a time is no reason to wait');
+ // Another failure in between hides nothing, a dispatch without a record neither; a success ends the row.
+ const three=[claimOf('a2',5),claimOf('x',30),claimOf('a1',60)];
+ assert.equal((await judged({claims:{t:three},failures:[failureOf('x',25,{detail:'other',phase:'review'}),failureOf('a1',50)]})).went,0);
+ assert.equal((await judged({claims:{t:three},failures:[failureOf('a1',50)]})).went,0);
+ assert.equal((await judged({claims:{t:[claimOf('a2',5),claimOf('a1',60)],done:[claimOf('x',30,'done')]},failures:[failureOf('a1',50)],others:{done:'ready'}})).went,1);
+ // New code does not repair a testing environment that fails before it looks at the code; for any other failure it is progress.
+ const moved={saved:{t:candidate('final-review','a')},claims:{t:[claimOf('a2',5),claimOf('a1',60)]}};
+ assert.equal((await judged({...moved,failures:[failureOf('a1',50)]})).went,0);
+ const work={detail:'The run used its time',phase:'implementation'};
+ const progress=await judged({...moved,tasks:[stopped('t','a2',{...work,stop:'run_time_exhausted'})],failures:[failureOf('a1',50,{...work,kind:'run_time_exhausted'})]});
+ assert.deepEqual([progress.went,progress.failures[0].moved],[1,true]);
+});
+
+test('a corrected cause or the owner\'s word buys exactly one further attempt',async()=>{
+ const claims={t:[claimOf('a2',30),claimOf('a1',60)]},failures=[failureOf('a2',25),failureOf('a1',50)],release='d'.repeat(40),changed=['scripts/project-sandbox.mjs'];
+ const corrected=await judged({claims,failures,release,changed});
+ assert.deepEqual([corrected.went,corrected.held],[1,[]]);
+ assert.deepEqual(corrected.changes,[['a2',{by:'release',fromRelease:RELEASE,toRelease:release,files:changed}]],'what changed is recorded');
+ // That attempt failed in the same way on the corrected release: it stops again at once.
+ const third=await judged({tasks:[stopped('t','a3')],approvals:[approval('a3','t',{consumed_at:past,...candidate()})],release,claims:{t:[claimOf('a3',5,'t',release),...claims.t]},failures});
+ assert.deepEqual([third.went,third.held.length],[0,1]);assert.match(third.held[0].blocker,/3 times/);
+ const word=minutes=>({data:{},created_at:new Date(NOW-minutes*MINUTE).toISOString()});
+ assert.deepEqual([(await judged({claims,failures,words:[word(1)]})).went,(await judged({claims,failures,words:[word(40)]})).went],[1,0],'only a word after the latest failure');
+});
+
+test('failures that say something else each time still end after three runs that changed nothing',async()=>{
+ const claims={t:[claimOf('a2',5),claimOf('a1',60),claimOf('a0',90)]},say=detail=>({detail,phase:'repair',kind:'no_progress'});
+ const run=failures=>judged({tasks:[stopped('t','a2',{detail:'third words',phase:'repair',stop:'no_progress'})],claims,failures});
+ const held=await run([failureOf('a1',50,say('second words')),failureOf('a0',80,say('first words'))]);
+ assert.equal(held.went,0);assert.match(held.held[0].blocker,/3 runs in a row brought the work no further.*third words/);
+ assert.equal((await run([failureOf('a1',50,{...say('second words'),moved:true}),failureOf('a0',80,say('first words'))])).went,1);
+});
+
+test('the parts of a failure that differ by occurrence do not make it another one, and only files of the operation correct it',()=>{
+ const {failureSignature:sign,operationFile,repeatedFailures}=impediments;
+ assert.equal(sign('infrastructure','verification','failed at /tmp/a1B2/x for a94185bfcaf0 after 12s'),sign('infrastructure','verification','failed at /tmp/zz9/y for d62881438be1 after 340s'));
+ assert.notEqual(sign('infrastructure','verification','disk full'),sign('infrastructure','verification','port in use'));
+ const environment={kind:'infrastructure',phase:'verification',cause:ENVIRONMENT};
+ for(const [path,own] of [['scripts/project-sandbox.mjs',true],['scripts/benchmark/native-development-host.mjs',true],['.github/workflows/autonomous-development.yml',true],['lib/chat/local-katie.ts',false],['tests/x.test.mjs',false],['docs/a.md',false]])
+  assert.equal(operationFile(environment,path),own,path);
+ const coding={kind:'no_progress',phase:'repair',cause:'x'};
+ for(const [path,own] of [['scripts/benchmark/native-run-policy.mjs',true],['config/delivery-policy.json',true],['lib/projects/worker.ts',false],['supabase/migrations/1.sql',false],['scripts/ci/x.mjs',false]])assert.equal(operationFile(coding,path),own,path);
+ assert.equal(operationFile({kind:'infrastructure',phase:'dispatch',cause:'lost'},'docs/a.md'),true,'a dispatch is bound to the commit');
+ assert.deepEqual(repeatedFailures([]),{same:0,fruitless:0});
 });
 
 // The guard of authenticatedLifecycleCheckpoint, up to the point where the latest checkpoint is read.
@@ -548,13 +500,16 @@ test('the manager decides at once only where another attempt gives the same answ
 
 test('an impediment is recorded with the hand-over to the manager exactly when the manager decides',async()=>{
  const hash='h'.repeat(64),events=[];let now=NOW;
- const db={from:table=>{const where={};let inserted=null,update=null;
+ const db={rpc:async(name,args)=>{assert.equal(name,'project_hold_failure');holds.push(args);return {data:true,error:null};},from:table=>{const where={};let inserted=null,update=null;
   const q={select(){return q;},eq(column,value){where[column]=value;return q;},limit(){return q;},order(){return q;},
    returns:async()=>({data:events.filter(event=>event.event===where.event&&event.data.taskId===where['data->>taskId']).slice(-1),error:null}),
    maybeSingle:async()=>({data:{status:'blocked',details:'earlier'},error:null}),
    insert(row){inserted={...row,created_at:new Date(now).toISOString()};return q;},update(row){update=row;return q;},
    then(ok){if(inserted)events.push(inserted);return Promise.resolve({data:null,error:null,update}).then(ok);}};
-  assert.ok(['project_events','agent_tasks'].includes(table));return q;}};
+  // As in lib/data/supabase/admin.ts the update is sent at once, with the filters named before it.
+  if(table==='work_projects')return {row:{},eq(column,value){this.row[column+'=']=value;return this;},update:async function(values){reached.push({...this.row,...values});return {data:null,error:null};}};
+  assert.ok(['project_events','agent_tasks','work_projects'].includes(table));return q;}};
+ const reached=[],holds=[];
  const {recordLifecycleImpediment,LifecycleImpediment}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db}})('@/lib/projects/delivery-impediments');
  const real=Date.now;Date.now=()=>now;
  try{
@@ -568,6 +523,13 @@ test('an impediment is recorded with the hand-over to the manager exactly when t
   assert.deepEqual([last().attempt,last().handOver],[2,true]);
   assert.equal(await record('plan_platform_maximum_exceeded',null),true);assert.deepEqual([last().attempt,last().handOver],[1,true]);
   assert.equal(await record('release_unqualified',null),true);assert.deepEqual([last().attempt,'handOver' in last()],[1,false]);
+  // A release on its way is waited for; one that does not come makes the project say that it stands still.
+  for(const [attempt,count] of [[2,0],[3,1]]){
+   now+=policy.proposalRetrySeconds*1000*2;await record('release_unqualified',null);
+   assert.deepEqual([last().attempt,holds.length],[attempt,count]);
+  }
+  assert.match(holds[0].p_detail,/^Stopped: .*release_unqualified.*Last progress: .*Next: Production has to run the newest version of main/s);
+  assert.deepEqual(reached.map(row=>[row.status,row['id='],row['status='],row['impediment->>heldFailure=']]),[['running','project','blocked','true'],['running','project','blocked','true']],'a held project is at work again exactly when its manager decides');
  }finally{Date.now=real;}
 });
 
@@ -581,16 +543,16 @@ test('a task whose run the account could not pay for waits for the account, and 
   assert.deepEqual([seen.credit,seen.continued,seen.live,seen.impediments,seen.committed],[[['t','project','a',code]],[],[],[],[]],'nothing is dispatched or decided');
  }
  const back=await run(paid,false);
- assert.deepEqual([back.continued,back.claimReads,back.paused],[['t'],[],[]],'continued under its plan, whatever ran before');
+ assert.deepEqual([back.continued,back.claimReads,back.failures],[['t'],[],[]],'continued under its plan, whatever ran before');
  // Any other stop keeps its rule: here its history cannot be read, so it is left alone and no account is looked at.
  const other=await run('NATIVE_HOST_DENIED: native repair failed; evidence retained',true);
- assert.deepEqual([other.credit,other.claimReads,other.continued],[[],['t'],[]]);
+ assert.deepEqual([other.credit,other.claimReads,other.continued],[[],['project'],[]]);
 });
 
 test('the account is looked at once per recorded time, by a workflow of its own, and the owner is told once',async()=>{
  const from=source.indexOf("const CREDIT_WORKFLOW="),code=compile(source.slice(from,source.indexOf('\n}\n',from)+3))+';creditStillMissing';
  const events=[],told=[],dispatched=[];let now=NOW,runs=[],funded=false;
- const db={rpc:async(name,args)=>{assert.equal(name,'project_publish');told.push(args);return {error:null};},from:table=>{const where={};let ascending,inserted=null;
+ const db={rpc:async(name,args)=>{assert.equal(name,'project_hold_failure','the project itself says that it stands still');told.push(args);return {error:null};},from:table=>{const where={};let ascending,inserted=null;
   const q={select(){return q;},eq(column,value){where[column]=value;return q;},limit(){return q;},order(column,options){ascending=options.ascending;return q;},
    returns:async()=>{const rows=events.filter(event=>event.data.approvalId===where['data->>approvalId']&&event.data.reason===where['data->>reason']);return {data:(ascending?rows:rows.slice().reverse()).slice(0,1),error:null};},
    maybeSingle:async()=>({data:{status:'blocked',details:'earlier'},error:null}),insert(row){inserted=row;return q;},update(){return q;},
@@ -605,7 +567,7 @@ test('the account is looked at once per recorded time, by a workflow of its own,
   const waits=vm.runInNewContext(code,{Date:{now:()=>now,parse:Date.parse},creditPause,recordCreditPause,github:()=>({actions})});
   const look=()=>waits({id:'task',repository_full_name:'owner/repo'},'project','a1','credit_balance_exhausted');
   runs=[{id:1,created_at:new Date(NOW-MINUTE).toISOString()}];funded=true;
-  assert.equal(await look(),true);assert.deepEqual([told.length,events.length,dispatched.length],[1,1,0]);assert.match(told[0].p_text,/no credit left.*saved.*by itself/s);
+  assert.equal(await look(),true);assert.deepEqual([told.length,events.length,dispatched.length],[1,1,0]);assert.match(told[0].p_detail,/no credit left.*saved.*by itself/s);
   now+=MINUTE;assert.equal(await look(),true,'a look from before the refusal says nothing');assert.equal(dispatched.length,0);
   now+=15*MINUTE;assert.equal(await look(),true);assert.deepEqual([told.length,events.length,dispatched.length],[1,2,1]);
   now+=MINUTE;runs=[{id:2,created_at:new Date(now-30_000).toISOString()}];funded=false;
@@ -614,26 +576,3 @@ test('the account is looked at once per recorded time, by a workflow of its own,
  }finally{Date.now=real;}
 });
 
-test('a wait before the next dispatch is recorded once per claim and says when the next attempt follows',async()=>{
- const events=[],details=[];let failure=null;
- const db={from:table=>{const where={};let inserted=null,update=null;
-  const q={select(){return q;},eq(column,value){where[column]=value;return q;},limit(){return q;},order(){return q;},
-   returns:async()=>({data:events.filter(event=>event.data.approvalId===where['data->>approvalId']&&event.event===where.event).map(event=>({id:event.id})),error:failure}),
-   maybeSingle:async()=>({data:{status:'blocked',details:'earlier'},error:null}),
-   insert(row){inserted=row;return q;},update(row){update=row;return q;},
-   then(ok){if(inserted)events.push(inserted);if(update)details.push(update.details);return Promise.resolve({data:null,error:null}).then(ok);}};
-  assert.ok(['project_events','agent_tasks'].includes(table));return q;}};
- const {recordDispatchPause}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db}})('@/lib/projects/delivery-impediments');
- const wait={taskId:'task',projectId:'project',approvalId:'a3',nextAttemptAt:'2026-12-01T13:00:00.000Z'};
- assert.equal(await recordDispatchPause(wait),true);
- assert.equal(await recordDispatchPause({...wait,nextAttemptAt:'2026-12-01T13:00:01.000Z'}),false,'the same claim is recorded once');
- assert.equal(await recordDispatchPause({...wait,approvalId:'a4'}),true);
- assert.deepEqual(events.map(event=>[event.event,event.project_id,event.data]),[['developer_native_dispatch_paused','project',{taskId:'task',approvalId:'a3',nextAttemptAt:wait.nextAttemptAt}],
-  ['developer_native_dispatch_paused','project',{taskId:'task',approvalId:'a4',nextAttemptAt:wait.nextAttemptAt}]]);
- assert.notEqual(events[0].id,events[1].id);
- assert.ok(details.every(detail=>detail.includes(wait.nextAttemptAt)&&/by itself/.test(detail)),'the task says so as well');
- // A history that cannot be read records nothing and never fails the pass.
- failure={message:'unavailable'};const quiet=console.error;console.error=()=>{};
- try{assert.equal(await recordDispatchPause({...wait,approvalId:'a5'}),false);}finally{console.error=quiet;}
- assert.equal(events.length,2);
-});
