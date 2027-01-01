@@ -96,7 +96,7 @@ test('worker, reviewer, manager and planner are told what is due before a deploy
  const child=read('scripts/benchmark/native-development-child.mjs');
  assert.match(child,/Evidence that only a deployment can give .* is not due, also when the request, an earlier finding or an unresolved finding asks for it: it is never a defect of this work/);
  assert.match(child,/exists only so that a check finds it.* are defects, also when every check passes/);
- assert.match(child,/allowance\+phaseStandard\+functionStandard\+\(reviewing/,'every phase, not only the reviews');
+ assert.match(child,/allowance\+phaseStandard\+functionStandard\+controlStandard\+\(reviewing/,'every phase, not only the reviews');
  assert.match(read('lib/projects/completion.ts'),/PACKAGE_STAGE_RULE = .*Never reject an attempt for deployment evidence that cannot exist yet/);
  // Every instruction that asks a manager to judge a package carries it: the general one.
  assert.equal(read('lib/projects/organization.ts').match(/PACKAGE_STAGE_RULE(?!,)/g).length,3);
