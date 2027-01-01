@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {digest} from '@/lib/projects/contract';
 import deliveryPolicy from '@/config/delivery-policy.json';
+import {unsolvedProblem} from '../../scripts/benchmark/native-run-policy.mjs';
 import type {DeliveryCapacity} from '@/lib/projects/lifecycle-owner-types';
 
 // Typed, deduplicated records of why a native development task is not moving:
@@ -221,6 +222,8 @@ export function operationFile(failure:{kind:string;phase:string;cause:string},pa
  if(failure.phase==='dispatch')return true;
  if(failure.phase==='management')return /^(lib\/(projects|missions)|supabase\/migrations)\//.test(path);
  if(/^\.github\/(workflows\/autonomous-development\.yml$|actions\/)/.test(path))return true;
+ // Only another check can change what the check says about code that stays as it is.
+ if(unsolvedProblem(failure.cause))return /^scripts\/project-/.test(path);
  // A coding run takes its verifier, its host and its limits from the release; everything else comes from the project.
  return failedBeforeTests(failure)?/^scripts\/(project-|benchmark\/native-development-host)/.test(path):/^(scripts\/(project-|benchmark\/)|config\/delivery-policy\.json$)/.test(path);
 }
@@ -335,13 +338,19 @@ export function holdText(input:{blocker:string;progress:string;next:string}):str
  return 'Stopped: '+brief(input.blocker,900)+'\n\nLast progress: '+input.progress+'\n\nNext: '+input.next;
 }
 
-/** The words of a stop after the same failure twice. */
+/** The words of a stop after the same failure twice, or after two repairs that did not solve the same problem. */
 export function repeatedFailureHold(failure:DispatchFailure,count:{same:number;fruitless:number},progress:string):{blocker:string;progress:string;next:string;attempted:string[]}{
+ const unsolved=unsolvedProblem(failure.cause),latest=failure.runUrl?' Latest: '+failure.runUrl:'';
+ if(unsolved)return {progress,attempted:['Two different repairs; their results are kept with the run.'+latest],
+  blocker:unsolved.defect==='application'?'Two repairs did not solve the same problem: '+brief(unsolved.text,500)
+   :'The automatic check looks wrong, not the project. What the developer measured: '+brief(unsolved.text,500),
+  next:(unsolved.defect==='application'?'The cause has to be found first. ':'The check has to be examined; it was not changed and nothing was accepted. ')
+   +'All saved work is kept and no further repair is started. Katie makes exactly one new attempt from the saved work once a release changes the check, or when you reply "continue".'};
  const testing=failedBeforeTests(failure);
  return {blocker:(testing?'The testing environment failed before any test of the project ran':'The coding step failed')+(count.same>1?', '+count.same+' times in the same way: ':'; '+count.fruitless+' runs in a row brought the work no further. The latest said: ')+brief(failure.cause,500),progress,
   next:(testing?'The testing environment has to be corrected. The finished code is kept and is not written again. ':'The stated cause has to be corrected. All saved work is kept. ')
    +'Nothing is tried again before that. Katie makes one new attempt from the saved work once a release changes the part that failed, or when you reply "continue" after correcting the cause.',
-  attempted:[(count.same>1?count.same+' runs ended with this failure.':count.fruitless+' runs in a row changed nothing.')+(failure.runUrl?' Latest: '+failure.runUrl:'')]};
+  attempted:[(count.same>1?count.same+' runs ended with this failure.':count.fruitless+' runs in a row changed nothing.')+latest]};
 }
 
 const CREDIT_PAUSE='provider_credit';
