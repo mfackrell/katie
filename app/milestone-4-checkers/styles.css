@@ -1,6 +1,6 @@
 .checkers-page {
   min-height: 100dvh;
-  height: 100dvh;
+  height: auto;
   width: 100%;
   display: grid;
   gap: 0.75rem;
@@ -11,7 +11,6 @@
   grid-template-rows: auto auto auto auto auto;
   overflow-y: auto;
   overflow-x: hidden;
-  scroll-padding-top: 7rem;
 }
 
 .checkers-page > * {
@@ -80,6 +79,7 @@
   border-radius: 0.35rem;
   background: #ffffff;
   color: #111827;
+  overflow: hidden;
 }
 
 .checkers-ai-model-picker select {
@@ -94,16 +94,19 @@
   border-radius: 0.2rem;
   background: #ffffff;
   color: #111827;
+  color-scheme: light;
 }
 
 #ai-model option {
   background: #ffffff;
   color: #111827;
+  font-weight: 500;
 }
 
 #ai-model option:checked {
-  background: #1e3a8a;
-  color: #ffffff;
+  background: #1e3a8a !important;
+  color: #ffffff !important;
+  font-weight: 700;
 }
 
 .checkers-ai-thinking {
@@ -125,6 +128,7 @@
 
 #checkers-board {
   width: min(96vw, 30rem);
+  min-width: 352px;
   aspect-ratio: 1;
   display: grid;
   grid-template-columns: repeat(8, 1fr);
@@ -149,7 +153,7 @@
   font-size: clamp(0.9rem, 2.9vmin, 1.35rem);
   font-weight: 700;
   line-height: 1;
-  scroll-margin-top: 5rem;
+  scroll-margin-top: 8rem;
 }
 
 .checker-cell.light {
@@ -216,6 +220,7 @@
   .checkers-ai-model-picker select {
     background: #0f172a;
     color: #f8fafc;
+    color-scheme: dark;
   }
 
   #ai-model option {
@@ -234,18 +239,18 @@
   }
 
   #ai-model option:checked {
-    background: #60a5fa;
-    color: #0b1320;
+    background: #60a5fa !important;
+    color: #0b1320 !important;
   }
 }
 
 @media (orientation: landscape) and (max-height: 500px) {
   .checkers-page {
-    padding-top: max(3.5rem, env(safe-area-inset-top));
+    padding-top: max(4rem, env(safe-area-inset-top));
     padding-right: max(0.35rem, env(safe-area-inset-right));
     padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
     padding-left: max(0.35rem, env(safe-area-inset-left));
-    gap: 0.3rem;
+    gap: 0.25rem;
     grid-template-rows: auto auto auto auto auto;
   }
 
@@ -261,19 +266,26 @@
   .checkers-mode-controls {
     flex-wrap: nowrap;
     gap: 0.35rem;
+    position: relative;
+    z-index: 2;
+    isolation: isolate;
   }
 
   .checkers-mode-controls button {
     flex: 1 1 0;
-    scroll-margin-top: 8rem;
+    position: relative;
+    z-index: 1;
+    scroll-margin-top: 10rem;
   }
 
   .checkers-page > * {
-    max-width: min(100%, 22.5rem);
+    max-width: min(100%, 22rem);
   }
 
   #checkers-board {
-    width: min(100%, 22.5rem);
+    width: min(100%, 22rem);
+    position: relative;
+    z-index: 1;
   }
 
   .checkers-ai-model-row {
@@ -296,16 +308,5 @@
   .checker-cell {
     min-width: 24px;
     min-height: 24px;
-  }
-}
-
-@media (min-width: 900px) and (max-height: 500px) {
-  .checkers-mode-controls button,
-  #new-game,
-  .checkers-ai-model-picker,
-  .checkers-ai-model-picker select,
-  .checker-cell {
-    min-width: 45px;
-    min-height: 45px;
   }
 }
