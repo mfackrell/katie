@@ -17,9 +17,13 @@ These were given by the owner on 2026-12-20 and stay in force until the owner ch
   trial or benchmark project can be created.
 - **Monetary limits never stop a Developer Orchestrator project.** Usage is metered and recorded; a limit that would
   stop a covered project is a defect to fix in the general mechanism, not something to ask the owner about.
-- **Nothing stops a covered project for good.** A project blocked by a failed management session returns to running
-  by itself (`project_standing_resume`, see "A management session that fails" in the same document). A new kind of
-  stop gets the same treatment: a general, recorded way back, not a hand-written recovery for one project.
+- **The same failure is never repeated under unchanged conditions.** One automatic retry, because the first failure may
+  be transient. After the second identical one the project stands still: its status is `blocked` with the blocker, the
+  last progress and the next action, the owner is told once, and nothing is spent. A release that changed the failed
+  step, or the owner's "continue", is good for exactly one further attempt from the saved work. The count belongs to
+  the project; no new dispatch, plan, task or restart starts it again. A testing environment that fails before the
+  candidate's tests is repaired as such and never sends the code back to development ("The same failure twice" in the
+  same document). A new kind of stop uses `project_hold_failure`; no second recovery mechanism is built beside it.
 
 ## Releasing
 

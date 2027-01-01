@@ -166,10 +166,29 @@ test('the standing resume is one database call per pass; the database alone deci
   const db = answer => ({rpc: async (name, args) => { calls.push([name, args]); return answer; }});
   assert.deepEqual(await resumeStandingProjects(db({data: {resumed: [round]}, error: null})), [round]);
   assert.deepEqual(await resumeStandingProjects(db({data: {resumed: []}, error: null})), []);
-  assert.deepEqual(calls, [['project_standing_resume_due', {}], ['project_standing_resume_due', {}]], 'no project, owner or delay is chosen here');
+  assert.deepEqual(calls, [['project_standing_resume_due', {p_release: null}], ['project_standing_resume_due', {p_release: null}]], 'no project, owner or delay is chosen here');
   await assert.rejects(resumeStandingProjects(db({data: null, error: {message: '{"message":"permission denied for function project_standing_resume_due"}'}})), /Standing management retry unavailable: permission denied/);
   for (const data of [null, {}, {resumed: 'yes'}])
     await assert.rejects(resumeStandingProjects(db({data, error: null})), /Standing management retry returned no result/);
+});
+
+test('a stop that came back unchanged gets another round only from a release that changed the failed step', async () => {
+  const from = 'a'.repeat(40), to = 'b'.repeat(40), held = {held: true, repeated: true, kind: 'management_retry_bound', projectId: project, managerId: standing, release: from};
+  const run = async (files, build = to, row = held) => {
+    const calls = [];
+    const db = {rpc: async (name, args) => { calls.push([name, args]); return {data: name === 'project_standing_resume_due' ? {resumed: [], attest: [], repeated: [row]} : {resumed: true, projectId: project, round: 2}, error: null}; }};
+    const rounds = await resumeStandingProjects(db, undefined, () => {}, undefined, build, async () => { if (files instanceof Error) throw files; return files; });
+    return [rounds.length, calls.slice(1)];
+  };
+  assert.deepEqual(await run(['lib/projects/store.ts']), [1, [['project_standing_resume', {p_project: project, p_evidence: {changed: {from, to, files: ['lib/projects/store.ts']}}}]]]);
+  assert.deepEqual(await run([]), [0, []], 'an unrelated release is no change');
+  assert.deepEqual(await run(['x'], from), [0, []], 'nor is the same one');
+  assert.deepEqual(await run(['x'], to, {...held, release: null}), [0, []]);
+  const calls = [], held2 = {...held, kind: 'management_evidence'}, assignment = '30000000-0000-4000-8000-000000000006';
+  const db = {rpc: async (name, args) => { calls.push(args); return {data: name === 'project_standing_resume_due' ? {resumed: [], attest: [{projectId: project, managerId: standing, assignmentId: assignment}]} : args.p_evidence.changed ? {resumed: true} : held2, error: null}; }};
+  assert.equal((await resumeStandingProjects(db, async () => ({chars: 5, inputLimit: 9}), () => {}, undefined, to, async () => ['lib/projects/store.ts'])).length, 1);
+  assert.deepEqual(calls.at(-1).p_evidence, {assignmentId: assignment, chars: 5, inputLimit: 9, release: to, changed: {from, to, files: ['lib/projects/store.ts']}}, 'measured evidence of the same size needs a correction as well');
+  assert.deepEqual(await run(Error('GitHub cannot be read')), [0, []], 'an unread comparison is no change');
 });
 
 test('the evidence stop is lifted only on a measurement that fits, passed back to the database for that one project', async () => {
@@ -184,20 +203,20 @@ test('the evidence stop is lifted only on a measurement that fits, passed back t
   };
   const fits = await run({measure: async () => ({chars: 71283, inputLimit: 96000, sha256: 'x', selectedAssignments: 7})});
   assert.deepEqual(fits.measured, [{projectId: project, managerId: manager, assignmentId: assignment}]);
-  assert.deepEqual(fits.calls, [['project_standing_resume_due', {}],
+  assert.deepEqual(fits.calls, [['project_standing_resume_due', {p_release: null}],
     ['project_standing_resume', {p_project: project, p_evidence: {assignmentId: assignment, chars: 71283, inputLimit: 96000}}]], 'only the measured size and limit of that assignment are attested');
   assert.deepEqual(fits.rounds, [started]);
 
   const over = await run({measure: async () => { throw Error('Required management decision evidence exceeds bounded context; do not omit current contracts'); }});
-  assert.deepEqual(over.calls, [['project_standing_resume_due', {}]], 'evidence that does not fit changes nothing');
+  assert.deepEqual(over.calls, [['project_standing_resume_due', {p_release: null}]], 'evidence that does not fit changes nothing');
   assert.deepEqual(over.rounds, []);
   assert.equal(over.reports.length, 1); assert.match(over.reports[0][1].reason, /exceeds bounded context/);
 
   for (const answer of [{chars: 96001, inputLimit: 96000}, {chars: 0, inputLimit: 96000}, {chars: 1.5, inputLimit: 96000}, {chars: 10}, null])
-    assert.deepEqual((await run({measure: async () => answer})).calls, [['project_standing_resume_due', {}]], 'a measurement that is not a fit is never attested: ' + JSON.stringify(answer));
+    assert.deepEqual((await run({measure: async () => answer})).calls, [['project_standing_resume_due', {p_release: null}]], 'a measurement that is not a fit is never attested: ' + JSON.stringify(answer));
   for (const request of [{...asked, projectId: 'not-an-id'}, {...asked, managerId: null}, {...asked, assignmentId: undefined}, null])
     assert.deepEqual((await run({attest: [request], measure: async () => ({chars: 1, inputLimit: 2})})).measured, [], 'a request without exact identities is not measured');
-  assert.deepEqual((await run({})).calls, [['project_standing_resume_due', {}]], 'without a measurement function nothing is attested');
+  assert.deepEqual((await run({})).calls, [['project_standing_resume_due', {p_release: null}]], 'without a measurement function nothing is attested');
 
   const held = await run({measure: async () => ({chars: 1, inputLimit: 2}), resume: {data: {held: true, kind: 'management_evidence'}, error: null}});
   assert.deepEqual(held.rounds, [], 'the database may still decline; that is not a started round');
@@ -256,7 +275,7 @@ test('a start that did not fit is measured by this server, and only the database
 
   // Each kind of stop has its own measurement, in any order, and one failure holds back no other project.
   const both = await run({attest: [{...asked, projectId: standing}, evidence, asked], start: async request => { if (request.projectId === standing) throw Error('timeout'); return composed; }, measure: async request => { assert.equal(request.projectId, other); return {chars: 5, inputLimit: 9}; }});
-  assert.deepEqual(both.sent.map(([, args]) => [args.p_project, Object.keys(args.p_evidence)]), [[other, ['assignmentId', 'chars', 'inputLimit']], [project, ['server', 'objective', 'evidence', 'phase', 'build']]]);
+  assert.deepEqual(both.sent.map(([, args]) => [args.p_project, Object.keys(args.p_evidence)]), [[other, ['assignmentId', 'chars', 'inputLimit', 'release']], [project, ['server', 'objective', 'evidence', 'phase', 'build']]]);
   assert.deepEqual((await run({attest: [evidence, asked], start: async () => composed})).sent.map(([, args]) => args.p_project), [project]);
 });
 
