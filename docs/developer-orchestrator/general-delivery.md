@@ -470,7 +470,9 @@ Where usage is a record, a step of a project now states the effort, and has the 
 - **The next step starts at once.** When a step ends with progress, or a pass brings a project to another mission, phase or
   milestone, the scheduled route calls itself (`?next=1`). That call answers at once and then runs the project passes that are
   due and the mission steps that they started, with the leases, the claims, the three steps at a time and the limits of
-  before. An answer that did not have the required form is corrected at once (`correctAtOnce`,
+  before. The same holds after a coding run has ended: when the upkeep recorded its result, decided its plan or continued it,
+  the call follows, and there the next coding run is dispatched and what the upkeep finds due is done (`runProjectSteps`, at
+  most four rounds). The schedule still notices that a run has ended. An answer that did not have the required form is corrected at once (`correctAtOnce`,
   `20270101110000_corrections_start_at_once.sql`). A step that failed, one that waits for something outside, a retry after a
   provider or connection failure and every deliberate pause keep their time. The schedule still runs every minute and alone
   does the recovery and the reconciliation: whatever the call does not reach starts with it.

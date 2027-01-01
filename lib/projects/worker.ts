@@ -663,6 +663,20 @@ async function broughtFurther(p:Project){
   return data?.status==='running'&&(['phase','active_mission_id','milestone_index'] as const).some(key=>(data[key]??null)!==(p[key]??null));
  }catch{return false;}
 }
+/** Whether the upkeep did something for a coding task, so that the task's next step may be due. */
+export async function runDeliveryUpkeep():Promise<boolean>{
+ return Promise.resolve().then(maintainDeliveryAuthorizations).then(done=>(done?.acted??0)>0,error=>{console.error('[Projects] Delivery authorization upkeep failed',error instanceof Error?error.message:'Unknown failure');return false;});
+}
+// An ended coding run needs its record, its decision and its dispatch: one after the other, never in a circle.
+const UPKEEP_ROUNDS=4;
+export async function runProjectSteps(){
+ for(let round=0;round<UPKEEP_ROUNDS;round++){
+  await runProjectPasses();
+  // Only this starts a decided run; the database gives every decision to one claim.
+  await reconcileParkedDispatch().catch(error=>{console.error('[Projects] Parked dispatch recovery failed',error instanceof Error?error.message:'Unknown failure');});
+  if(!await runDeliveryUpkeep())return;
+ }
+}
 export async function runProjectBatch(progressed?:()=>Promise<unknown>) {
  // Release phase of projects whose development was accepted: one bounded step per tick, alongside mission work.
  const release=runProjectRelease(Date.now()).catch(error=>{console.error('[Projects] Release phase failed',error instanceof Error?error.message:'Unknown failure');});
@@ -681,7 +695,8 @@ export async function runProjectBatch(progressed?:()=>Promise<unknown>) {
     ]);
     // Every blocked native development task is continued under its owner decision or has one live owner
     // proposal. Deferred through then(): a failure, or a build without this upkeep, never stops the batch.
-    await Promise.resolve().then(maintainDeliveryAuthorizations).catch(error=>{console.error('[Projects] Delivery authorization upkeep failed',error instanceof Error?error.message:'Unknown failure');});
+    // What it brought further is due for its next step at once.
+    if(await runDeliveryUpkeep())await progressed?.();
     // A covered project that a named stop blocked returns to running after its retry delay. Two stops are lifted only
     // on this server's own measurement, without a model call: a manager's evidence and a start that did not fit.
     await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb,
