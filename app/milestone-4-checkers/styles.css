@@ -101,11 +101,8 @@
 
 .checkers-page #ai-model {
   color-scheme: light;
-  forced-color-adjust: auto;
-  text-rendering: geometricPrecision;
   background-color: #ffffff !important;
   color: #111111 !important;
-  -webkit-text-fill-color: currentColor !important;
 }
 
 .checkers-page #ai-model[size] {
@@ -123,7 +120,6 @@
 .checkers-ai-model-picker option {
   background-color: #ffffff !important;
   color: #111111 !important;
-  -webkit-text-fill-color: currentColor !important;
   text-shadow: none !important;
   opacity: 1;
   font-weight: 500;
@@ -131,9 +127,8 @@
 
 .checkers-page #ai-model option:checked,
 .checkers-ai-model-picker option:checked {
-  background-color: #767676 !important;
+  background-color: #1d4ed8 !important;
   color: #ffffff !important;
-  -webkit-text-fill-color: currentColor !important;
   font-weight: 700;
 }
 
