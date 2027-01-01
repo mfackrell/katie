@@ -663,9 +663,9 @@ async function broughtFurther(p:Project){
   return data?.status==='running'&&(['phase','active_mission_id','milestone_index'] as const).some(key=>(data[key]??null)!==(p[key]??null));
  }catch{return false;}
 }
-/** Whether the upkeep did something for a coding task, so that the task's next step may be due. */
+/** Whether the upkeep brought a coding task further, so that its next step may be due. What it only tried waits for the schedule. */
 export async function runDeliveryUpkeep():Promise<boolean>{
- return Promise.resolve().then(maintainDeliveryAuthorizations).then(done=>(done?.acted??0)>0,error=>{console.error('[Projects] Delivery authorization upkeep failed',error instanceof Error?error.message:'Unknown failure');return false;});
+ return Promise.resolve().then(maintainDeliveryAuthorizations).then(done=>(done?.advanced??0)>0,error=>{console.error('[Projects] Delivery authorization upkeep failed',error instanceof Error?error.message:'Unknown failure');return false;});
 }
 // An ended coding run needs its record, its decision and its dispatch: one after the other, never in a circle.
 const UPKEEP_ROUNDS=4;

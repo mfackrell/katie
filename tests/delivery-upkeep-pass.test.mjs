@@ -192,7 +192,7 @@ test('granted dispatches that stayed silent are looked at under a bound of their
  await both.summary;
  assert.deepEqual([both.seen.runLooks.length,both.seen.lostChecks.length],[policy.maxActionsPerPass,policy.maxActionsPerPass]);
  // An end that was recorded is an action. A repository that cannot be read is a warning, and the pass goes on.
- const over=pass({tasks:tasks.slice(0,1),approvals,ended:['t0']});assert.equal((await over.summary).acted,1);
+ const over=pass({tasks:tasks.slice(0,1),approvals,ended:['t0']});assert.deepEqual(await over.summary.then(summary=>[summary.acted,summary.advanced]),[1,1]);
  const dark=pass({tasks:[tasks[0],claimed('t-lost','a-lost','submitted')],approvals:[approvals[0],approval('a-lost','t-lost')],ungranted:['a-lost'],ended:null,lost:true});
  assert.deepEqual([(await dark.summary).acted,dark.seen.lostChecks.length],[1,1]);
 });
@@ -257,8 +257,11 @@ test('a blocked task whose claimed approval allows no further run is planned in 
  assert.deepEqual([waits.seen.live,waits.seen.proposed],[['t-unclaimed'],[]]);
  // What the database allows under the same decision is continued as before.
  const next=pass({tasks,approvals,live:{'t-stopped':{...asks('a-stopped'),continuation:{eligible:true,reason:'lost_dispatch',ownerDecisionRequired:false,previousReleaseSha:'1'.repeat(40)}}}});
- await next.summary;
+ // Only what brought the task further counts as an advance; what was only tried does not.
+ assert.deepEqual([(await next.summary).advanced,(await h.summary).advanced],[1,0]);
  assert.deepEqual([next.seen.continued,next.seen.proposed],[['t-stopped'],[]]);
+ const refused=pass({tasks,approvals,refused:new impediments.LifecycleImpediment('continuation_failed'),live:{'t-stopped':{...asks('a-stopped'),continuation:{eligible:true,reason:'lost_dispatch',ownerDecisionRequired:false,previousReleaseSha:'1'.repeat(40)}}}});
+ assert.deepEqual(await refused.summary.then(summary=>[summary.acted,summary.advanced,refused.seen.continued]),[1,0,['t-stopped']]);
 });
 
 test('under the standing authorization the next run is sized by the policy this server runs',async()=>{
