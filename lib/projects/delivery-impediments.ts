@@ -253,10 +253,14 @@ export async function recordLifecycleImpediment(input:{taskId:string;projectId:s
    data:{taskId,reason:impediment.reason,detail:impediment.detail,fingerprint,snapshotHash,attempt,retryAfterSeconds:retryDelaySeconds(attempt),
     ...(managerDecides(impediment.reason,impediment.detail,attempt)?{handOver:true}:{})}});
   if(written.error)throw Error(brief(databaseMessage(written.error),200));
-  // The step only reads and is asked again after its delay, but a project that waits for it is not at work.
-  if(attempt>1&&!managerDecides(impediment.reason,impediment.detail,attempt)&&!endsWithDeployment(impediment.reason)&&impediment.reason!==RUN_EVIDENCE_PENDING)
+  // The step only reads and is asked again after its delay, but a project that waits for it is not at work. A release on
+  // its way and the evidence of a run that just ended normally arrive within the first two looks.
+  const waits=endsWithDeployment(impediment.reason)||impediment.reason===RUN_EVIDENCE_PENDING;
+  if(attempt>(waits?2:1)&&!managerDecides(impediment.reason,impediment.detail,attempt))
    await holdProject({projectId,taskId,blocker:'The next coding run could not be prepared ('+impediment.reason+(impediment.detail?': '+brief(impediment.detail,500):'')+').',
-    progress:'all finished work is saved.',attempted:['The same check failed '+attempt+' times.'],next:'Correct the stated cause. No run is started meanwhile; Katie looks again from time to time and goes on once the check passes.'});
+    progress:'all finished work is saved.',attempted:['The same check failed '+attempt+' times.'],
+    next:(endsWithDeployment(impediment.reason)?'Production has to run the newest version of main.':waits?'The result of the last run has to be recorded.':'Correct the stated cause.')
+     +' No run is started meanwhile; Katie looks again from time to time and goes on once the check passes.'});
   else{
    await noteTaskDetail(taskId,impedimentText(impediment.reason,impediment.detail));
    // The next step is the manager's now, and only a running project reaches its manager.

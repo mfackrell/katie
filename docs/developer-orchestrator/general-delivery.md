@@ -693,7 +693,8 @@ another commit than the claimed release, or the run stops before it receives its
     checkpoint, the plan and every limit stay as they were. No manager, planning or development session is opened for it,
     because only running projects are taken up; when the next step is the manager's decision, the project is running again
     for it. When the project goes on, it says so and the impediment is removed.
-  - An impediment that keeps the next run from being prepared states the same from its second time on. That step only
+  - An impediment that keeps the next run from being prepared states the same from its second time on, a missing
+    release or a run's late evidence from its third. That step only
     reads; it is looked at again after its delay (`upkeep.proposalRetrySeconds`, doubling), without a model call.
   A testing environment that failed before the candidate's tests names its cause in the stop detail: the verifier's last
   words follow "failed before candidate tests". Tests: `tests/delivery-upkeep-pass.test.mjs`,

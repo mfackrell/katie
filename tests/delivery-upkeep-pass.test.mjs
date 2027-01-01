@@ -500,7 +500,7 @@ test('the manager decides at once only where another attempt gives the same answ
 
 test('an impediment is recorded with the hand-over to the manager exactly when the manager decides',async()=>{
  const hash='h'.repeat(64),events=[];let now=NOW;
- const db={from:table=>{const where={};let inserted=null,update=null;
+ const db={rpc:async(name,args)=>{assert.equal(name,'project_hold_failure');holds.push(args);return {data:true,error:null};},from:table=>{const where={};let inserted=null,update=null;
   const q={select(){return q;},eq(column,value){where[column]=value;return q;},limit(){return q;},order(){return q;},
    returns:async()=>({data:events.filter(event=>event.event===where.event&&event.data.taskId===where['data->>taskId']).slice(-1),error:null}),
    maybeSingle:async()=>({data:{status:'blocked',details:'earlier'},error:null}),
@@ -509,7 +509,7 @@ test('an impediment is recorded with the hand-over to the manager exactly when t
   // As in lib/data/supabase/admin.ts the update is sent at once, with the filters named before it.
   if(table==='work_projects')return {row:{},eq(column,value){this.row[column+'=']=value;return this;},update:async function(values){reached.push({...this.row,...values});return {data:null,error:null};}};
   assert.ok(['project_events','agent_tasks','work_projects'].includes(table));return q;}};
- const reached=[];
+ const reached=[],holds=[];
  const {recordLifecycleImpediment,LifecycleImpediment}=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db}})('@/lib/projects/delivery-impediments');
  const real=Date.now;Date.now=()=>now;
  try{
@@ -523,6 +523,12 @@ test('an impediment is recorded with the hand-over to the manager exactly when t
   assert.deepEqual([last().attempt,last().handOver],[2,true]);
   assert.equal(await record('plan_platform_maximum_exceeded',null),true);assert.deepEqual([last().attempt,last().handOver],[1,true]);
   assert.equal(await record('release_unqualified',null),true);assert.deepEqual([last().attempt,'handOver' in last()],[1,false]);
+  // A release on its way is waited for; one that does not come makes the project say that it stands still.
+  for(const [attempt,count] of [[2,0],[3,1]]){
+   now+=policy.proposalRetrySeconds*1000*2;await record('release_unqualified',null);
+   assert.deepEqual([last().attempt,holds.length],[attempt,count]);
+  }
+  assert.match(holds[0].p_detail,/^Stopped: .*release_unqualified.*Last progress: .*Next: Production has to run the newest version of main/s);
   assert.deepEqual(reached.map(row=>[row.status,row['id='],row['status='],row['impediment->>heldFailure=']]),[['running','project','blocked','true'],['running','project','blocked','true']],'a held project is at work again exactly when its manager decides');
  }finally{Date.now=real;}
 });
