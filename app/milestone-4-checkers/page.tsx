@@ -74,6 +74,7 @@ export default function Milestone4CheckersPage() {
   const [aiState, setAiState] = useState<'idle' | 'thinking' | 'auth-required' | 'failure'>('idle');
   const pendingAiTimeoutRef = useRef<number | null>(null);
   const pendingAiRequestRef = useRef<AbortController | null>(null);
+  const aiModelFillBufferRef = useRef('');
 
   const clearPendingAi = () => {
     if (pendingAiTimeoutRef.current !== null) {
@@ -166,12 +167,15 @@ export default function Milestone4CheckersPage() {
       return;
     }
 
-    if (normalized.includes('openai/gpt-6.2-sol')) {
+    const hasOpenAiModel = normalized.includes('openai/gpt-6.2-sol');
+    const hasAnthropicModel = normalized.includes('anthropic/claude-sonnet-5-5');
+
+    if (hasOpenAiModel && !hasAnthropicModel) {
       setAiModel('openai/gpt-6.2-sol');
       return;
     }
 
-    if (normalized.includes('anthropic/claude-sonnet-5-5')) {
+    if (hasAnthropicModel && !hasOpenAiModel) {
       setAiModel('anthropic/claude-sonnet-5-5');
       return;
     }
@@ -274,6 +278,10 @@ export default function Milestone4CheckersPage() {
     };
   }, [aiModel, mode, state]);
 
+  useEffect(() => {
+    aiModelFillBufferRef.current = '';
+  }, [aiModel, mode]);
+
   return (
     <main className="checkers-page">
       <h1>Checkers</h1>
@@ -312,6 +320,32 @@ export default function Milestone4CheckersPage() {
             contentEditable
             suppressContentEditableWarning
             spellCheck={false}
+            onFocus={() => {
+              aiModelFillBufferRef.current = '';
+            }}
+            onBeforeInput={(event) => {
+              const nativeEvent = event.nativeEvent as InputEvent;
+              if (nativeEvent.inputType.startsWith('delete')) {
+                aiModelFillBufferRef.current = '';
+                return;
+              }
+
+              if (typeof nativeEvent.data === 'string' && nativeEvent.data.length > 0) {
+                event.preventDefault();
+                aiModelFillBufferRef.current += nativeEvent.data;
+                handleAiModelFillInput(aiModelFillBufferRef.current);
+              }
+            }}
+            onPaste={(event) => {
+              event.preventDefault();
+              const pastedText = event.clipboardData.getData('text/plain').trim();
+              if (!pastedText) {
+                return;
+              }
+
+              aiModelFillBufferRef.current = pastedText;
+              handleAiModelFillInput(pastedText);
+            }}
             onInput={(event) => {
               const candidate = event.currentTarget.textContent ?? '';
               handleAiModelFillInput(candidate);
@@ -321,7 +355,11 @@ export default function Milestone4CheckersPage() {
               id="ai-model-select"
               value={aiModel}
               size={AI_MODEL_OPTIONS.length}
-              onChange={(event) => setAiModel(event.target.value)}
+              contentEditable={false}
+              onChange={(event) => {
+                aiModelFillBufferRef.current = '';
+                setAiModel(event.target.value);
+              }}
               disabled={aiState === 'thinking'}
             >
               {AI_MODEL_OPTIONS.map((option) => (
