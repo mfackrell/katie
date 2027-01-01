@@ -127,8 +127,9 @@
 
 .checkers-page #ai-model option:checked,
 .checkers-ai-model-picker option:checked {
-  background-color: #1d4ed8 !important;
-  color: #ffffff !important;
+  background-color: #dbeafe !important;
+  color: #111111 !important;
+  text-shadow: none !important;
   font-weight: 700;
 }
 
