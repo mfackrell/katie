@@ -283,6 +283,7 @@ export default function Milestone4CheckersPage() {
                 id="ai-model"
                 className="checkers-ai-model-picker"
                 value={aiModel}
+                size={AI_MODEL_OPTIONS.length}
                 onChange={(event) => setAiModel(event.currentTarget.value)}
                 disabled={aiState === 'thinking'}
               >
