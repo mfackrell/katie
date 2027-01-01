@@ -1,5 +1,6 @@
 .checkers-page {
-  min-height: 100%;
+  min-height: 100dvh;
+  height: 100dvh;
   width: 100%;
   display: grid;
   gap: 0.75rem;
@@ -8,7 +9,9 @@
   padding: max(0.75rem, env(safe-area-inset-top)) 1rem max(0.6rem, env(safe-area-inset-bottom));
   box-sizing: border-box;
   grid-template-rows: auto auto auto auto auto;
-  overflow: visible;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scroll-padding-top: 7rem;
 }
 
 .checkers-page > * {
@@ -27,8 +30,6 @@
   flex-wrap: wrap;
   justify-content: center;
   width: 100%;
-  position: relative;
-  z-index: 3;
 }
 
 .checkers-mode-controls button,
@@ -75,10 +76,10 @@
   min-height: 46px;
   padding: 0.2rem;
   box-sizing: border-box;
-  border: 1px solid currentColor;
+  border: 1px solid #374151;
   border-radius: 0.35rem;
-  background: Canvas;
-  color: CanvasText;
+  background: #ffffff;
+  color: #111827;
 }
 
 .checkers-ai-model-picker select {
@@ -91,13 +92,13 @@
   box-sizing: border-box;
   border: 0;
   border-radius: 0.2rem;
-  background: Canvas;
-  color: CanvasText;
+  background: #ffffff;
+  color: #111827;
 }
 
 #ai-model option {
-  background: Canvas;
-  color: CanvasText;
+  background: #ffffff;
+  color: #111827;
 }
 
 #ai-model option:checked {
@@ -129,8 +130,8 @@
   grid-template-columns: repeat(8, 1fr);
   grid-template-rows: repeat(8, 1fr);
   border: 2px solid #2f2f2f;
-  border-radius: 0.5rem;
-  overflow: hidden;
+  border-radius: 0;
+  overflow: visible;
   align-self: start;
   box-sizing: border-box;
 }
@@ -206,6 +207,22 @@
     border-color: #d4d4d8;
   }
 
+  .checkers-ai-model-picker {
+    border-color: #94a3b8;
+    background: #0f172a;
+    color: #f8fafc;
+  }
+
+  .checkers-ai-model-picker select {
+    background: #0f172a;
+    color: #f8fafc;
+  }
+
+  #ai-model option {
+    background: #0f172a;
+    color: #f8fafc;
+  }
+
   .checker-cell.light {
     background: #eadfc8;
     color: #1f1608;
@@ -224,7 +241,7 @@
 
 @media (orientation: landscape) and (max-height: 500px) {
   .checkers-page {
-    padding-top: max(0.5rem, env(safe-area-inset-top));
+    padding-top: max(3.5rem, env(safe-area-inset-top));
     padding-right: max(0.35rem, env(safe-area-inset-right));
     padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
     padding-left: max(0.35rem, env(safe-area-inset-left));
@@ -244,16 +261,11 @@
   .checkers-mode-controls {
     flex-wrap: nowrap;
     gap: 0.35rem;
-    position: relative;
-    z-index: 10;
-    isolation: isolate;
   }
 
   .checkers-mode-controls button {
     flex: 1 1 0;
-    position: relative;
-    z-index: 1;
-    scroll-margin-top: 5rem;
+    scroll-margin-top: 8rem;
   }
 
   .checkers-page > * {

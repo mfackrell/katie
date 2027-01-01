@@ -313,11 +313,7 @@ export default function Milestone4CheckersPage() {
             suppressContentEditableWarning
             spellCheck={false}
             onInput={(event) => {
-              const nativeInput = event.nativeEvent as InputEvent;
-              const candidate =
-                typeof nativeInput.data === 'string' && nativeInput.data.trim().length > 0
-                  ? nativeInput.data
-                  : (event.currentTarget.textContent ?? '');
+              const candidate = event.currentTarget.textContent ?? '';
               handleAiModelFillInput(candidate);
             }}
           >
