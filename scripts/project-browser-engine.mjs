@@ -256,12 +256,13 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
             const expecting = step.action === 'expectVisible' || step.action === 'expectText';
             // Operated targets are measured before the action, so they too
             // must first be visible (the action itself waits for the same).
-            // A closed dropdown shows its chosen option in the box of the dropdown itself:
-            // that box is what a person sees, so it is what must be visible and readable.
+            // The options of a closed dropdown have no box of their own. The chosen one is displayed in the dropdown, the
+            // others are offered when a person opens it: the dropdown itself must be visible and readable. An option that
+            // is hidden or that the dropdown does not have is not offered.
             let seen = target, read = () => target.innerText({ timeout: stepTimeout() });
             if (expecting || measuring) {
               await target.waitFor({ state: 'attached', timeout: stepTimeout() });
-              if (await target.evaluate(e => { const list = e.tagName === 'OPTION' && e.selected && e.closest('select'); return Boolean(list) && !list.multiple && list.size <= 1; }, null, { timeout: stepTimeout() })) {
+              if (await target.evaluate(e => { const list = e.tagName === 'OPTION' && e.closest('select'); return Boolean(list) && !list.multiple && list.size <= 1 && (e.selected || getComputedStyle(e).display !== 'none' && !e.closest('optgroup[hidden]')); }, null, { timeout: stepTimeout() })) {
                 seen = target.locator('xpath=ancestor::select[1]');
                 read = () => target.evaluate(e => e.label, null, { timeout: stepTimeout() }); // what the dropdown displays
               }
