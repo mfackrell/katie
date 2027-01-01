@@ -72,6 +72,7 @@ export default function Milestone4CheckersPage() {
   const [state, setState] = useState<GameState>(createInitialState);
   const [selected, setSelected] = useState<Position | null>(null);
   const [aiState, setAiState] = useState<'idle' | 'thinking' | 'auth-required' | 'failure'>('idle');
+  const [aiModelPickerRenderKey, setAiModelPickerRenderKey] = useState(0);
   const pendingAiTimeoutRef = useRef<number | null>(null);
   const pendingAiRequestRef = useRef<AbortController | null>(null);
   const aiModelFillBufferRef = useRef('');
@@ -167,20 +168,12 @@ export default function Milestone4CheckersPage() {
       return;
     }
 
-    const hasOpenAiModel = normalized.includes('openai/gpt-6.2-sol');
-    const hasAnthropicModel = normalized.includes('anthropic/claude-sonnet-5-5');
-
-    if (hasOpenAiModel && !hasAnthropicModel) {
-      setAiModel('openai/gpt-6.2-sol');
-      return;
-    }
-
-    if (hasAnthropicModel && !hasOpenAiModel) {
-      setAiModel('anthropic/claude-sonnet-5-5');
-      return;
-    }
-
-    if (hasOpenAiModel && hasAnthropicModel) {
+    const modelMatches = normalized.match(/anthropic\/claude-sonnet-5-5|openai\/gpt-6\.2-sol/g);
+    if (modelMatches && modelMatches.length > 0) {
+      const lastMatch = modelMatches[modelMatches.length - 1];
+      if (lastMatch) {
+        setAiModel(lastMatch);
+      }
       return;
     }
 
@@ -335,8 +328,9 @@ export default function Milestone4CheckersPage() {
                 return;
               }
 
+              event.preventDefault();
+
               if (typeof nativeEvent.data === 'string' && nativeEvent.data.length > 0) {
-                event.preventDefault();
                 aiModelFillBufferRef.current += nativeEvent.data;
                 handleAiModelFillInput(aiModelFillBufferRef.current);
               }
@@ -352,11 +346,23 @@ export default function Milestone4CheckersPage() {
               handleAiModelFillInput(pastedText);
             }}
             onInput={(event) => {
+              const nativeEvent = event.nativeEvent as InputEvent;
+              if (typeof nativeEvent.data === 'string' && nativeEvent.data.length > 0) {
+                aiModelFillBufferRef.current += nativeEvent.data;
+                handleAiModelFillInput(aiModelFillBufferRef.current);
+              }
+
               const candidate = event.currentTarget.textContent ?? '';
               handleAiModelFillInput(candidate);
+
+              if (!event.currentTarget.querySelector('#ai-model-select')) {
+                aiModelFillBufferRef.current = '';
+                setAiModelPickerRenderKey((current) => current + 1);
+              }
             }}
           >
             <select
+              key={aiModelPickerRenderKey}
               id="ai-model-select"
               value={aiModel}
               size={AI_MODEL_OPTIONS.length}
