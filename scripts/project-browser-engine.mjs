@@ -258,17 +258,20 @@ export async function runScenarios(contract, origin, { executablePath, timeout =
             // must first be visible (the action itself waits for the same).
             // A closed dropdown shows its chosen option in the box of the dropdown itself:
             // that box is what a person sees, so it is what must be visible and readable.
-            let seen = target;
+            let seen = target, read = () => target.innerText({ timeout: stepTimeout() });
             if (expecting || measuring) {
               await target.waitFor({ state: 'attached', timeout: stepTimeout() });
-              if (await target.evaluate(e => e.tagName === 'OPTION' && e.selected, null, { timeout: stepTimeout() })) seen = target.locator('xpath=ancestor::select[1]');
+              if (await target.evaluate(e => { const list = e.tagName === 'OPTION' && e.selected && e.closest('select'); return Boolean(list) && !list.multiple && list.size <= 1; }, null, { timeout: stepTimeout() })) {
+                seen = target.locator('xpath=ancestor::select[1]');
+                read = () => target.evaluate(e => e.label, null, { timeout: stepTimeout() }); // what the dropdown displays
+              }
               await seen.waitFor({ state: 'visible', timeout: stepTimeout() });
             }
             if (step.action === 'expectText') {
               // Retry actual rendered text without executing model-supplied JS.
               const until = Date.now() + stepTimeout();
-              while ((await target.innerText({ timeout: stepTimeout() })).trim() !== step.value && Date.now() < until) await new Promise(r => setTimeout(r, 50));
-              if ((await target.innerText({ timeout: stepTimeout() })).trim() !== step.value) throw Error('Rendered text does not equal approved expected value');
+              while ((await read()).trim() !== step.value && Date.now() < until) await new Promise(r => setTimeout(r, 50));
+              if ((await read()).trim() !== step.value) throw Error('Rendered text does not equal approved expected value');
             }
             if (measuring) audited = await perceive(seen, step, expecting);
             if (step.action === 'click') await target.click({ timeout: stepTimeout() });
