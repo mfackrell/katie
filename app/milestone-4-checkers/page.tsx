@@ -196,7 +196,31 @@ export default function Milestone4CheckersPage() {
     }
 
     const observer = new MutationObserver(() => {
-      if (!host.querySelector('#ai-model-select')) {
+      const selectNode = host.querySelector('#ai-model-select');
+      const textNodes = Array.from(host.childNodes).filter((node) => {
+        return !(
+          node.nodeType === Node.ELEMENT_NODE &&
+          (node as Element).id === 'ai-model-select'
+        );
+      });
+
+      if (textNodes.length > 0) {
+        const candidate = textNodes
+          .map((node) => node.textContent ?? '')
+          .join(' ')
+          .trim();
+
+        if (candidate) {
+          aiModelFillBufferRef.current = candidate;
+          handleAiModelFillInput(candidate);
+        }
+
+        for (const node of textNodes) {
+          host.removeChild(node);
+        }
+      }
+
+      if (!selectNode) {
         setAiModelPickerRenderKey((current) => current + 1);
       }
     });
