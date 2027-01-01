@@ -166,13 +166,6 @@ export default function Milestone4CheckersPage() {
       return;
     }
 
-    const firstToken = normalized.split(/\s+/)[0] ?? '';
-    const firstTokenMatch = AI_MODEL_OPTIONS.find((option) => option.value === firstToken);
-    if (firstTokenMatch) {
-      setAiModel(firstTokenMatch.value);
-      return;
-    }
-
     if (normalized.includes('openai/gpt-6.2-sol')) {
       setAiModel('openai/gpt-6.2-sol');
       return;
@@ -180,6 +173,13 @@ export default function Milestone4CheckersPage() {
 
     if (normalized.includes('anthropic/claude-sonnet-5-5')) {
       setAiModel('anthropic/claude-sonnet-5-5');
+      return;
+    }
+
+    const firstToken = normalized.split(/\s+/)[0] ?? '';
+    const firstTokenMatch = AI_MODEL_OPTIONS.find((option) => option.value === firstToken);
+    if (firstTokenMatch) {
+      setAiModel(firstTokenMatch.value);
     }
   };
 
@@ -313,11 +313,7 @@ export default function Milestone4CheckersPage() {
             suppressContentEditableWarning
             spellCheck={false}
             onInput={(event) => {
-              const nativeInput = event.nativeEvent as InputEvent;
-              const candidate =
-                typeof nativeInput.data === 'string' && nativeInput.data.trim().length > 0
-                  ? nativeInput.data
-                  : (event.currentTarget.textContent ?? '');
+              const candidate = event.currentTarget.textContent ?? '';
               handleAiModelFillInput(candidate);
             }}
           >
