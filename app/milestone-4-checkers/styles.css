@@ -3,6 +3,9 @@
   min-height: 100dvh;
   max-height: 100dvh;
   box-sizing: border-box;
+  position: relative;
+  z-index: 50;
+  isolation: isolate;
   padding: max(0.75rem, env(safe-area-inset-top)) 1rem max(0.75rem, env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
@@ -123,8 +126,8 @@
 
 .checkers-page #ai-model option:checked,
 .checkers-page #ai-model-select option:checked {
-  background: #1e40af !important;
-  color: #ffffff !important;
+  background: #c7d2fe !important;
+  color: #111827 !important;
   font-weight: 700;
 }
 
@@ -273,7 +276,7 @@
 
   .checkers-page #ai-model option:checked,
   .checkers-page #ai-model-select option:checked {
-    background: #60a5fa !important;
+    background: #bfdbfe !important;
     color: #0b1320 !important;
   }
 
@@ -291,7 +294,7 @@
 @media (orientation: landscape) and (max-height: 500px) {
   .checkers-page {
     gap: 0.35rem;
-    padding-top: max(0.45rem, env(safe-area-inset-top));
+    padding-top: max(3rem, env(safe-area-inset-top));
     padding-right: max(0.4rem, env(safe-area-inset-right));
     padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
     padding-left: max(0.4rem, env(safe-area-inset-left));
