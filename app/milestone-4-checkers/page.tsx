@@ -74,28 +74,6 @@ export default function Milestone4CheckersPage() {
   const [aiState, setAiState] = useState<'idle' | 'thinking' | 'auth-required' | 'failure'>('idle');
   const pendingAiTimeoutRef = useRef<number | null>(null);
   const pendingAiRequestRef = useRef<AbortController | null>(null);
-  const aiModelFillBufferRef = useRef('');
-
-  const editableAiModelText = (host: HTMLDivElement): string => {
-    const chunks: string[] = [];
-    const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
-    let currentNode = walker.nextNode();
-
-    while (currentNode) {
-      const textNode = currentNode as Text;
-      const parent = textNode.parentElement;
-      if (!parent || !parent.closest('select')) {
-        const text = (textNode.textContent ?? '').trim();
-        if (text) {
-          chunks.push(text);
-        }
-      }
-
-      currentNode = walker.nextNode();
-    }
-
-    return chunks.join(' ');
-  };
 
   const clearPendingAi = () => {
     if (pendingAiTimeoutRef.current !== null) {
@@ -173,34 +151,6 @@ export default function Milestone4CheckersPage() {
 
     if (selected && samePosition(selected, clicked)) {
       setSelected(null);
-    }
-  };
-
-  const handleAiModelFillInput = (rawInput: string) => {
-    const normalized = rawInput.trim();
-    if (!normalized) {
-      return;
-    }
-
-    const exactValueMatch = AI_MODEL_OPTIONS.find((option) => option.value === normalized);
-    if (exactValueMatch) {
-      setAiModel(exactValueMatch.value);
-      return;
-    }
-
-    const modelMatches = normalized.match(/anthropic\/claude-sonnet-5-5|openai\/gpt-6\.2-sol/g);
-    if (modelMatches && modelMatches.length > 0) {
-      const lastMatch = modelMatches[modelMatches.length - 1];
-      if (lastMatch) {
-        setAiModel(lastMatch);
-      }
-      return;
-    }
-
-    const firstToken = normalized.split(/\s+/)[0] ?? '';
-    const firstTokenMatch = AI_MODEL_OPTIONS.find((option) => option.value === firstToken);
-    if (firstTokenMatch) {
-      setAiModel(firstTokenMatch.value);
     }
   };
 
@@ -295,10 +245,6 @@ export default function Milestone4CheckersPage() {
     };
   }, [aiModel, mode, state]);
 
-  useEffect(() => {
-    aiModelFillBufferRef.current = '';
-  }, [aiModel, mode]);
-
   return (
     <main className="checkers-page">
       <h1>Checkers</h1>
@@ -332,74 +278,21 @@ export default function Milestone4CheckersPage() {
 
           {mode === 'vs-ai' && (
             <div className="checkers-ai-model-row">
-              <label htmlFor="ai-model-select">AI model</label>
-              <div
+              <label htmlFor="ai-model">AI model</label>
+              <select
                 id="ai-model"
                 className="checkers-ai-model-picker"
-                contentEditable
-                suppressContentEditableWarning
-                spellCheck={false}
-                onFocus={() => {
-                  aiModelFillBufferRef.current = '';
-                }}
-                onBeforeInput={(event) => {
-                  const nativeEvent = event.nativeEvent as InputEvent;
-                  const inputType =
-                    typeof nativeEvent.inputType === 'string' ? nativeEvent.inputType : '';
-
-                  if (inputType.startsWith('delete')) {
-                    event.preventDefault();
-                    aiModelFillBufferRef.current = '';
-                    return;
-                  }
-
-                  if (typeof nativeEvent.data === 'string' && nativeEvent.data.length > 0) {
-                    event.preventDefault();
-                    aiModelFillBufferRef.current += nativeEvent.data;
-                    handleAiModelFillInput(aiModelFillBufferRef.current);
-                  }
-                }}
-                onPaste={(event) => {
-                  event.preventDefault();
-                  const pastedText = event.clipboardData.getData('text/plain').trim();
-                  if (!pastedText) {
-                    return;
-                  }
-
-                  aiModelFillBufferRef.current = pastedText;
-                  handleAiModelFillInput(pastedText);
-                }}
-                onInput={(event) => {
-                  const host = event.currentTarget;
-                  const candidate = editableAiModelText(host) || aiModelFillBufferRef.current;
-
-                  if (candidate) {
-                    aiModelFillBufferRef.current = candidate;
-                    handleAiModelFillInput(candidate);
-                  }
-                }}
-                onBlur={() => {
-                  aiModelFillBufferRef.current = '';
-                }}
+                value={aiModel}
+                size={AI_MODEL_OPTIONS.length}
+                onChange={(event) => setAiModel(event.currentTarget.value)}
+                disabled={aiState === 'thinking'}
               >
-                <select
-                  id="ai-model-select"
-                  value={aiModel}
-                  size={AI_MODEL_OPTIONS.length}
-                  contentEditable={false}
-                  onChange={(event) => {
-                    aiModelFillBufferRef.current = '';
-                    setAiModel(event.currentTarget.value);
-                  }}
-                  disabled={aiState === 'thinking'}
-                >
-                  {AI_MODEL_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                {AI_MODEL_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
 
