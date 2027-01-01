@@ -266,7 +266,8 @@ function targetFacts(element,{action,expectsText,selector,restore}){
   const s=getComputedStyle(parent);if(s.visibility!=='visible')continue;
   runs++;if(parent===element)direct=true;if(!isLarge(s))large=false;if(sample.length<200)sample+=node.textContent.trim().slice(0,200)+'|';
  }
- const field=element.matches('input:not([type="hidden"]),textarea,select')||Boolean(element.querySelector('input:not([type="hidden"]),textarea,select'));
+ // What the browser draws itself has no measurable text node: the value of a field, and an option of an open list.
+ const field=element.matches('input:not([type="hidden"]),textarea,select,option')||Boolean(element.querySelector('input:not([type="hidden"]),textarea,select'));
  const generated=[element,...[...element.querySelectorAll('*')].slice(0,100)].some(e=>['::before','::after'].some(pseudo=>{const content=getComputedStyle(e,pseudo).content;return !['none','normal','""',"''"].includes(content);}));
  if(!runs){large=isLarge(own);if(field)sample+=String(element.value??'').slice(0,200);}
  let opacity=1;for(let e=element;e;e=e.parentElement)opacity*=Number(getComputedStyle(e).opacity);

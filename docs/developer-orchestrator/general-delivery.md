@@ -1883,7 +1883,8 @@ Every other project keeps every rule it has.
 - `fill` on a dropdown chooses an option by value or text, as in the live
   check. The chosen option of a closed dropdown is seen in the dropdown's own
   box, and its other options are offered there: that box is what must be
-  visible and readable, and a hidden option is not offered.
+  visible and readable, and a hidden option is not offered. An option of an
+  open list has its own box and its text is measured there.
 - Each server tick runs pending units inside a named time budget
   (`DEPLOYED_ACCEPTANCE_POLICY` in `lib/projects/deployed-acceptance.ts`),
   stores every finished unit (`deployed_acceptance_units`) and resumes on the

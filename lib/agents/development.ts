@@ -684,7 +684,8 @@ const standingChecks:StandingChecks&StandingRebuild={
  * rotation); a dispatch found lost becomes a blocked task, which the next pass handles like every other.
  */
 export async function maintainDeliveryAuthorizations(){
- const summary={inspected:0,acted:0};
+ // acted bounds what one pass tries; advanced counts only what brought a task further, so that its next step may be due.
+ const summary={inspected:0,acted:0,advanced:0};
  if(process.env.KATIE_NATIVE_BENCHMARK_DISPATCH!=='enabled'||process.env.VERCEL_ENV!=='production')return summary;
  const db=getSupabaseAdminClient(),limits=deliveryPolicy.upkeep;
  const projects=await db.from('work_projects').select('id,active_mission_id').eq('phase','development').in('status',['blocked','running'])
@@ -716,13 +717,13 @@ export async function maintainDeliveryAuthorizations(){
   // The database answers first. A granted run in flight costs one look at that run, under a bound of its own; a run that
   // ended and was never reported is recorded now.
   if(!await dispatchUngranted(named.data.id)){
-   if(looks++<limits.maxActionsPerPass)try{if(await recoverEndedRun(await readTask(task.id)))summary.acted++;}
+   if(looks++<limits.maxActionsPerPass)try{if(await recoverEndedRun(await readTask(task.id))){summary.acted++;summary.advanced++;}}
    catch(error){console.warn('[Delivery upkeep] Ended run check failed',error instanceof Error?error.message:'Unknown failure');}
    continue;
   }
   if(checks>=limits.maxActionsPerPass)continue;
   checks++;summary.inspected++;
-  try{if(await recoverLostDispatch(named.data,await readTask(task.id)))summary.acted++;}
+  try{if(await recoverLostDispatch(named.data,await readTask(task.id))){summary.acted++;summary.advanced++;}}
   catch(error){console.warn('[Delivery upkeep] Lost dispatch check failed',error instanceof Error?error.message:'Unknown failure');}
  }
  // A dispatching task is the dispatcher's, unless it never started a run (then its first plan is made here) or it
@@ -791,7 +792,7 @@ export async function maintainDeliveryAuthorizations(){
      if(await backsOff(authority,task.id,snapshotHash))continue;
      summary.acted++;
      // A proposal that no longer matches the authenticated state is rebuilt there; the next pass decides the new one.
-     await commitOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,live);
+     if(await commitOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,live)!=='none')summary.advanced++;
      continue;
     }
     // A proposal nobody was told about cannot be decided: the live one is announced once in the project's conversation.
@@ -806,6 +807,7 @@ export async function maintainDeliveryAuthorizations(){
    if(action==='continue'){
     try{
      await continueDelivery({taskId:task.id,repositoryFullName:String(task.repository_full_name),leafApprovalId:null,boundReleaseSha:live.continuation?.previousReleaseSha??null});
+     summary.advanced++;
      continue;
     }catch(error){
      const refused=impedimentOf(error,'continuation_failed');
@@ -821,7 +823,7 @@ export async function maintainDeliveryAuthorizations(){
     const fresh=await db.rpc<LifecycleLive>('benchmark_lifecycle_live',{p_owner:authority.owner_id,p_task:task.id});
     if(fresh.error||!fresh.data)throw new LifecycleImpediment('authority_state_unavailable',{message:databaseMessage(fresh.error).slice(0,300)});
     snapshotHash=fresh.data.snapshotHash;
-    await commitOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,fresh.data);
+    if(await commitOnStandingAuthorization(db as unknown as StandingDb,standingChecks,authority.owner_id,fresh.data)!=='none')summary.advanced++;
    }
   }catch(error){
    if(await goesOn(task.id))continue;

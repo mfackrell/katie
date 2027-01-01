@@ -64,7 +64,7 @@ test('an answer without the required form is corrected at once; after a provider
 function projects(script, upkeep = []) {
   const claimed = [], owner = {organization_version: 1, status: 'running', phase: 'specification', milestone_index: 0, active_mission_id: null}; let row;
   const {runProjectPasses, runProjectSteps, runProjectBatch} = modules({
-    '@/lib/agents/development': {dispatchOwnerRenewedNativeDevelopment: async () => { claimed.push('dispatch'); return true; }, maintainDeliveryAuthorizations: async () => { claimed.push('upkeep'); const acted = upkeep.shift() ?? 0; if (acted === 'fault') throw Error('fault'); return {inspected: 1, acted}; }},
+    '@/lib/agents/development': {dispatchOwnerRenewedNativeDevelopment: async () => { claimed.push('dispatch'); return true; }, maintainDeliveryAuthorizations: async () => { claimed.push('upkeep'); const advanced = upkeep.shift() ?? 0; if (advanced === 'fault') throw Error('fault'); return {inspected: 1, acted: 1, advanced}; }},
     '@/lib/projects/store': {projectRuns: async () => [], projectRpc: async (name, args) => {
       if (name === 'claim_work_project') { const step = script.shift(); if (!step) return null; row = {...owner, ...step.after, id: step.id}; claimed.push(step.id); return {...owner, id: step.id, lease: 'lease'}; }
       if (name === 'project_org_schedule') { if (row.fault) throw Error('fault'); return {handled: true}; }
@@ -96,7 +96,7 @@ test('the record, the decision and the dispatch after an ended coding run follow
   const idle = projects([step()]); await idle.steps(); assert.deepEqual(idle.claimed, [a, 'dispatch', 'upkeep']);
   const faulty = projects([step()], ['fault']); await faulty.steps(); assert.deepEqual(faulty.claimed, [a, 'dispatch', 'upkeep'], 'a fault waits for the schedule');
   const endless = projects([], Array(50).fill(1)); await endless.steps(); assert.equal(endless.claimed.filter(name => name === 'dispatch').length, 4);
-  for (const [acted, next] of [[1, 1], [0, 0]]) { let started = 0; await projects([step()], [acted]).batch(async () => { started++; }); assert.equal(started, next, 'the schedule starts the next step when its upkeep did something'); }
+  for (const [advanced, next] of [[1, 1], [0, 0]]) { let started = 0; await projects([step()], [advanced]).batch(async () => { started++; }); assert.equal(started, next, 'the schedule starts the next step when its upkeep brought a task further, not when it only tried'); }
 });
 
 test('the route starts the next step through itself, in production only, with its own authorization, and never depends on it', async t => {
