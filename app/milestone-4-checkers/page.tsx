@@ -76,7 +76,6 @@ export default function Milestone4CheckersPage() {
   const pendingAiTimeoutRef = useRef<number | null>(null);
   const pendingAiRequestRef = useRef<AbortController | null>(null);
   const aiModelFillBufferRef = useRef('');
-  const aiModelPickerRef = useRef<HTMLDivElement | null>(null);
 
   const clearPendingAi = () => {
     if (pendingAiTimeoutRef.current !== null) {
@@ -184,29 +183,6 @@ export default function Milestone4CheckersPage() {
       setAiModel(firstTokenMatch.value);
     }
   };
-
-  useEffect(() => {
-    if (mode !== 'vs-ai') {
-      return;
-    }
-
-    const host = aiModelPickerRef.current;
-    if (!host) {
-      return;
-    }
-
-    const observer = new MutationObserver(() => {
-      if (!host.querySelector('#ai-model-select')) {
-        setAiModelPickerRenderKey((current) => current + 1);
-      }
-    });
-
-    observer.observe(host, { childList: true });
-
-    return () => {
-      observer.disconnect();
-    };
-  }, [mode]);
 
   useEffect(() => {
     if (!humanTurn) {
@@ -339,7 +315,6 @@ export default function Milestone4CheckersPage() {
               <label htmlFor="ai-model-select">AI model</label>
               <div
                 id="ai-model"
-                ref={aiModelPickerRef}
                 className="checkers-ai-model-picker"
                 contentEditable
                 suppressContentEditableWarning
@@ -349,17 +324,20 @@ export default function Milestone4CheckersPage() {
                 }}
                 onBeforeInput={(event) => {
                   const nativeEvent = event.nativeEvent as InputEvent;
-                  if (nativeEvent.inputType.startsWith('delete')) {
+                  const inputType =
+                    typeof nativeEvent.inputType === 'string' ? nativeEvent.inputType : '';
+
+                  if (inputType.startsWith('delete')) {
                     event.preventDefault();
                     aiModelFillBufferRef.current = '';
                     return;
                   }
 
-                  event.preventDefault();
-
                   if (typeof nativeEvent.data === 'string' && nativeEvent.data.length > 0) {
+                    event.preventDefault();
                     aiModelFillBufferRef.current += nativeEvent.data;
                     handleAiModelFillInput(aiModelFillBufferRef.current);
+                    setAiModelPickerRenderKey((current) => current + 1);
                   }
                 }}
                 onPaste={(event) => {
@@ -371,37 +349,18 @@ export default function Milestone4CheckersPage() {
 
                   aiModelFillBufferRef.current = pastedText;
                   handleAiModelFillInput(pastedText);
+                  setAiModelPickerRenderKey((current) => current + 1);
                 }}
                 onInput={(event) => {
                   const host = event.currentTarget;
-                  const selectNode = host.querySelector('#ai-model-select');
-                  if (!selectNode) {
-                    const candidate = host.textContent ?? '';
-                    handleAiModelFillInput(candidate);
-                    aiModelFillBufferRef.current = '';
-                    setAiModelPickerRenderKey((current) => current + 1);
-                    return;
-                  }
-
-                  const textNodes = Array.from(host.childNodes).filter((node) => {
-                    return !(
-                      node.nodeType === Node.ELEMENT_NODE &&
-                      (node as Element).id === 'ai-model-select'
-                    );
-                  });
-                  const candidate = textNodes
-                    .map((node) => node.textContent ?? '')
-                    .join(' ')
-                    .trim();
+                  const candidate = (host.textContent ?? '').trim();
 
                   if (candidate) {
                     aiModelFillBufferRef.current = candidate;
                     handleAiModelFillInput(candidate);
                   }
 
-                  for (const node of textNodes) {
-                    host.removeChild(node);
-                  }
+                  setAiModelPickerRenderKey((current) => current + 1);
                 }}
               >
                 <select
