@@ -254,6 +254,9 @@ export function creditStopCode(detail){
  const code=typeof detail==='string'&&detail.startsWith(CREDIT_STOP)?detail.slice(CREDIT_STOP.length):null;
  return providerCreditExhausted(code)?code:null;
 }
+// A request that the spending ceiling of the project refused. Nothing is wrong with the run: it goes on from its checkpoint
+// once the owner raised the ceiling, and until then the project is not taken up (project_spending_hold).
+export const SPENDING_STOP='PROJECT_SPENDING_CEILING: the spending limit of the project is reached';
 // The stop of a problem that stays after its last repair names the problem and where its defect lies: in the application,
 // or in the check, when the worker measured the application as correct. It never passes anything; it only says who acts next.
 const UNSOLVED={application:'Two repairs did not solve the same problem: ',verification:'The check itself looks wrong, not the application: '};
@@ -286,7 +289,7 @@ export function classifyNativeStop({error,gatewayFailure=null}={}){
  if(/^NATIVE_CAPACITY_NOT_GUARANTEED\b/.test(message))return 'capacity_not_guaranteed';
  if(gatewayFailure==='deadline'||/^NATIVE_RUN_TIME_EXHAUSTED\b/.test(message))return 'run_time_exhausted';
  if(['authorization','host-stop','admission','request-schema'].includes(gatewayFailure))return 'scope_or_authority';
- if(['upstream-uncertain','provider-credit','gateway-failure','authority-unreadable'].includes(gatewayFailure))return 'infrastructure';
+ if(['upstream-uncertain','provider-credit','spending-ceiling','gateway-failure','authority-unreadable'].includes(gatewayFailure))return 'infrastructure';
  if(/NATIVE_PROJECT_SCOPE_FAILED|NATIVE_WIP_CHECKPOINT_DENIED|NATIVE_WIP_RECOVERY_DENIED|NATIVE_REVIEW_CANDIDATE_MISMATCH|NATIVE_RECOVERY_|NATIVE_SCOPE_OR_AUTHORITY_STOPPED|protected Git commit ancestry|review candidate changed|authority stopped or expired|grant stopped or expired/.test(message))return 'scope_or_authority';
  if(/NATIVE_VERIFICATION_INFRASTRUCTURE|NATIVE_INFRASTRUCTURE_FAILED|deterministic verification infrastructure failed|deterministic verification interrupted|NATIVE_VISUAL_CAPTURE_REQUIRED_BEFORE_REVIEW|missing independent|invalid independent review|NATIVE_REVIEW_INVALID|NATIVE_LINKED_RECEIPT_NOT_RECONCILED|authoritative reconciliation of pending provider charges/.test(message))return 'infrastructure';
  if(/^NATIVE_HOST_DENIED: native (?:implementation|repair|review|final-review) failed; evidence retained$/.test(message))return 'infrastructure';

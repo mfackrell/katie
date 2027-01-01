@@ -427,6 +427,15 @@ test('HTTP status retries retained management transport once without interpretin
   assert.equal(result.outcomes[0].status,item.retry?'retrying':'blocked');assert.equal(JSON.stringify({mission:m,job:j}),original,'Requeue must not reset consumed attempts or replace retained authority');
  }
 });
+test('an assignment whose call the spending ceiling refused waits with its attempt, and its project is held',async()=>{
+ const m=mission(),j=job(m);m.project_id=randomUUID();m.project_kind='management';j.attempts=2;let claim={mission:m,job:j};const written=[];
+ const refusal=Error('Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"PROJECT_SPENDING_CEILING needed=300000 spent=4900000 reserved=0 ceiling=5000000"}');
+ const load=modules({'@/lib/projects/organization':{executeManagementClaim:async()=>{throw refusal;},ManagementCommandRejection:class extends Error{},directorRecoveryRelease:()=>undefined},
+  '@/lib/missions/store':{rpc:async(name,args)=>{if(name==='claim_mission_work'){const next=claim;claim=null;return next;}if(['commit_mission_work','project_spending_hold'].includes(name))written.push([name,args]);return null;}}},{Error});
+ await load('@/lib/missions/worker').runMissionBatch();
+ assert.deepEqual(written.map(([name,args])=>[name,args.p_status??null,args.p_mission_status??null]),[['commit_mission_work','waiting_external',null],['project_spending_hold',null,null]]);
+ assert.deepEqual({...written[1][1]},{p_project:m.project_id,p_needed:300000});
+});
 test('HTTP transport retries preserve checkpoint and unresolved-provider exclusions',async()=>{
  for(const kind of ['checkpoint','unresolved','authority-rejection']){
   const m=mission();m.project_kind='management';

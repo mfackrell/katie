@@ -38,9 +38,11 @@ const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.Com
 const NEW=message=>({executionKind:'software_build',executionSourceQuote:message.slice(0,60).trim(),action:'new',sourceQuote:message.slice(0,60).trim()});
 const TALK=()=>({executionKind:'conversation',action:'same'});
 
-function fixture({purpose='developer',saved=null,answer=NEW,history=[],repos=[{id:repo,repository_full_name:'owner/inventory'}],guest=false}={}){
+function fixture({purpose='developer',saved=null,answer=NEW,history=[],repos=[{id:repo,repository_full_name:'owner/inventory'}],guest=false,used=null,authorized=null,owner=true}={}){
  const calls=[],prompts=[];
- const rpc=async(name,args)=>{calls.push({name,args:plain(args)});
+ const rpc=async(name,args)=>{
+  if(name==='project_spending_hold')return used;if(name==='project_spending')return {ceiling:5000000,spent:1230000,reserved:0};
+  calls.push({name,args:plain(args)});if(name==='project_authorize_spending')return authorized;
   const status=args.p_action==='stop'?'stopped':args.p_action==='pause'?'paused':'running';
   return {...(saved??project()),id:args.p_id,status,detail:args.p_action?`Project ${status}.`:'Researching.'};};
  const db={from:table=>({select(){return this;},eq(){return this;},order(){return this;},limit:async()=>({data:repos,error:null}),
@@ -61,7 +63,7 @@ function fixture({purpose='developer',saved=null,answer=NEW,history=[],repos=[{i
    getSupabaseAdminClient:()=>db,loadFullBenchmarkBinding:async()=>null,projectForChat:async()=>saved,
    priorTaskProgress:state,contextProjects:[],freshTaskEvidence:[],freshTaskDescriptions:new Map(),
    taskIdentityText:message,taskProgressUserMessageId:'new-user-turn',attachmentHistory:history,
-   request:{headers:{get:()=>'stable'}},getAvailableProviders:()=>[provider],selectControlPlaneDecisionModels:()=>[{provider,modelId:'gpt-5.6-sol'}],
+   request:{headers:{get:()=>'stable'}},verifiedProjectOwnerSession:async()=>owner,getAvailableProviders:()=>[provider],selectControlPlaneDecisionModels:()=>[{provider,modelId:'gpt-5.6-sol'}],
    resolveProjectTransition:router.resolveProjectTransition,savedDraftReply:null,effectiveRepoId:null,process:{env:{}},console:{...console,info(){},warn(){},error(){}},Map,Set,
   }));
  }
@@ -157,6 +159,26 @@ test('any wording that means stop stops the project of that conversation',async(
  const direct=fixture({saved:project(),answer:()=>null});await direct.run('stop the project');assert.equal(direct.prompts.length,0);assert.equal(direct.calls[0].args.p_action,'stop');
 });
 
+test('only the signed-in owner raises the spending limit, with a clear total; "continue" is no amount',async()=>{
+ const raise='raise the spending limit to $12.50',spent={ceiling:5000000,spent:30860000,reserved:0};
+ const saved=(status,held=false)=>({...spent,ceiling:12500000,status,held});
+ for(const [status,says] of [['running',/is now \$12\.50; \$30\.86 of \$12\.50 is used\. Work continues/],['paused',/stays paused until you say/]]){
+  const f=fixture({saved:project('blocked'),authorized:saved(status),answer:()=>null}),out=await f.run(raise);
+  assert.deepEqual(f.calls,[{name:'project_authorize_spending',args:{p_id:project().id,p_actor:actor,p_chat:chat,p_ceiling:12500000}}]);assert.match(out.projectReply,says);assert.ok(out.projectReply.includes(':'+status+' -->'));
+ }
+ assert.match((await fixture({saved:project('blocked'),authorized:saved('blocked',true),answer:()=>null}).run(raise)).projectReply,/can cost more than what is left, so it stays stopped/);
+ for(const [message,options,says] of [[raise,{owner:false},/Only the signed-in owner/],['Raise the spending limit',{},/Tell me the new total/],['increase the project budget by $5',{},/Tell me the new total/],['raise the spending limit to $5 or $10',{},/Tell me the new total/]]){
+  const f=fixture({saved:project('blocked'),answer:()=>null,...options}),out=await f.run(message);assert.match(out.projectReply,says,message);assert.equal(f.calls.length,0,message);
+ }
+ for(const [message,amount] of [["Please raise Checkers' spending limit to $40",40],['set its spending cap to 15 dollars',15],['raise the spending limit to $1,000',0],['Should I raise the spending limit to $10?',null],['Set the font size limit to 20',null],['Change the spending chart to blue',null],['Do not raise the spending limit to $10',null]])
+  assert.equal(fixture().controls.spendingLimitRequest(message),amount,message);
+ // Nothing that the owner says to go on starts a project at its limit.
+ for(const status of ['blocked','paused']){
+  const f=fixture({saved:project(status),used:spent,answer:()=>null}),out=await f.run('continue');
+  assert.match(out.projectReply,/has used \$30\.86 of \$5\.00, its spending limit, so nothing was started/);assert.equal(f.calls.length,0);
+ }
+});
+
 test('an unclear wish is asked about and an unread message changes nothing',async()=>{
  const unclear=fixture({saved:project(),answer:()=>({control:'unclear',action:'same',executionKind:'conversation'})});
  assert.match((await unclear.run('hmm not sure about this one, maybe enough')).projectReply,/stop this project, pause it, or leave it/);assert.equal(unclear.calls.length,0);
@@ -178,7 +200,7 @@ test('a wish to continue answers plainly when there is nothing to continue',asyn
 
 test('status and requirement changes are read by meaning in the saved project',async()=>{
  const status=fixture({saved:project(),answer:()=>({control:'status',action:'same',executionKind:'conversation'})});
- assert.match((await status.run('where are we with this?')).projectReply,/Current phase: research/);assert.equal(status.calls.length,0);
+ assert.match((await status.run('where are we with this?')).projectReply,/Current phase: research.*Spent: \$1\.23 of \$5\.00/);assert.equal(status.calls.length,0);
  const message='Could the header be blue instead',change=fixture({saved:project(),answer:()=>({executionKind:'software_build',executionSourceQuote:message,action:'amend',sourceQuote:message})});
  await change.run(message);assert.deepEqual(change.calls.map(c=>[c.name,c.args.p_action,c.args.p_text]),[['control_work_project','amend',message]]);
  const question=fixture({saved:project(),answer:TALK});await question.run('Does the header look blue to you?');assert.equal(question.calls.length,0);

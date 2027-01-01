@@ -26,7 +26,8 @@ import { PresentationStreamFilter, parsePresentationTail, PRESENTATION_GENERATIO
 import { quarantineUnavailableModel } from "@/lib/models/registry";
 import { runSelfInspection } from "@/lib/tools/self-inspection";
 import { authorizeSelfToolCaller } from "@/lib/tools/authorization";
-import {handleProjectChat,isDeveloperConversation,developerConversationNote,pastedConversationOffered,startProjectIntent,followupProjectIntent,isProjectStopIntent,isProjectResumeIntent,projectModificationIntent} from '@/lib/developer/project-conversation';
+import { verifiedProjectOwnerSession } from "@/lib/projects/owner-authorization";
+import {handleProjectChat,isDeveloperConversation,developerConversationNote,pastedConversationOffered,startProjectIntent,followupProjectIntent,isProjectStopIntent,isProjectResumeIntent,spendingLimitRequest,projectModificationIntent} from '@/lib/developer/project-conversation';
 import {projectConversationContext, savedProjectForTurn} from '@/lib/developer/project-context';
 import {executeExecutiveCommand} from '@/lib/executive/transport';
 import { maskPdfSourceNames, pdfPageTaskForSource } from "@/lib/uploads/pdf-inventory";
@@ -1632,9 +1633,9 @@ async function executeChat(request: NextRequest) {
     // Standalone Katie only RELAYS explicit commands to the Developer project
     // controller. Status, scoped approvals and amendments stay durable there.
     const savedDeveloperCommand = /^(?:(?:(?:what(?:'s| is)|show|check|give me|tell me|how(?:'s| is))\b.{0,36})?(?:project\s+(?:status|progress)|(?:the|my|this)\s+project\s+(?:status|progress)|project\s+(?:note|context|answer)\s*:)|(?:please\s+)?(?:resume|pause|stop|approve)\s+(?:(?:the|my|this)\s+)?project\b|(?:please\s+)?(?:add|change|fix|remove|update|keep|retain|preserve|support|enable)\b.{0,180}\b(?:game|app|website|project|software|multiplayer|keyboard|undo|button)\b)/i.test(message.trim());
-    const explicitProjectControl = !isGuestSession && (startProjectIntent(message) || followupProjectIntent(message) || isProjectStopIntent(message) || isProjectResumeIntent(message) || savedDeveloperCommand || boundDeveloperModification);
+    const explicitProjectControl = !isGuestSession && (startProjectIntent(message) || followupProjectIntent(message) || isProjectStopIntent(message) || isProjectResumeIntent(message) || spendingLimitRequest(message) !== null || savedDeveloperCommand || boundDeveloperModification);
     const projectReply = !isGuestSession && !pdfProgress.projectClarification && !executiveReply && (developerConversation || isProjectStopRequest) && (explicitProjectControl || softwareBuildIntent || developerControl) && (!standaloneFragment) && !specialistReply && !financeReply && !developmentReply && !currentAgentTask() && savedDraftReply === null && !newAttachments.length && !requestImages?.length
-      ? await handleProjectChat({actorId,chatId,message,developerConversation,developerTurn:developerReading.turn,activeRepoId:effectiveRepoId ?? undefined,softwareBuildIntent:boundDeveloperModification?savedProjectChange||newSoftwareProject:softwareBuildIntent,newSoftwareProject,...((boundDeveloperModification||savedProjectChange)&&savedDeveloperProject?{savedProjectId:savedDeveloperProject.id}:{})},requestId,attachmentHistory,requestTracked) : null;
+      ? await handleProjectChat({actorId,chatId,message,developerConversation,developerTurn:developerReading.turn,activeRepoId:effectiveRepoId ?? undefined,softwareBuildIntent:boundDeveloperModification?savedProjectChange||newSoftwareProject:softwareBuildIntent,newSoftwareProject,...((boundDeveloperModification||savedProjectChange)&&savedDeveloperProject?{savedProjectId:savedDeveloperProject.id}:{}),ownerSession:()=>verifiedProjectOwnerSession(request)},requestId,attachmentHistory,requestTracked) : null;
     // A verified, file-only PDF upload has no drafting instruction. Respond
     // with a truthful, source-bound receipt before paid model routing. The
     // original is persisted below; never use a historical attachment here.

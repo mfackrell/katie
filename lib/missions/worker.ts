@@ -660,8 +660,11 @@ export async function runMissionBatch(model=missionModel,progressed?:()=>Promise
    // The reading of the repository is saved before the text is written, so the next attempt has the whole time for the text.
    const readingTookTheTime=/execution time window exhausted/i.test(detail)&&['compose','revise'].includes(claim.job.role)&&Boolean((claim.mission.project_evidence as {repositoryReading?:unknown}|null)?.repositoryReading);
    const retry=!checkpointFailed&&!unresolvedProvider&&(reconcileAcceptedDevelopment||(invalidSpecification&&claim.job.attempts<3)||(claim.job.attempts<(claim.job.result?.startCapacity?3:2)&&(recoverableEdits||invalidContract||truncatedGameSpecification||transientProvider||transientTransport||readingTookTheTime)));
+   // The spending ceiling of the project refused the call. The assignment waits with its work, and the project stands still
+   // until its owner raises the ceiling (project_spending_hold).
+   const ceiling=claim.mission.project_id?/PROJECT_SPENDING_CEILING needed=(\d+)/.exec(detail):null;
    // Nothing is decided while the size of a saved draft is unknown. The assignment waits without using an attempt.
-   const status=acceptedRun||partial.startCapacityUnavailable===true?'waiting_external':retry?'queued':'failed';
+   const status=acceptedRun||ceiling||partial.startCapacityUnavailable===true?'waiting_external':retry?'queued':'failed';
    // Findings and numbers belong to the draft they were made for. Another draft does not inherit them, and a draft that waits keeps all of its record.
    const sameDraft=partial.rejectedSpecification===undefined||partial.rejectedSpecification===claim.job.result?.rejectedSpecification;
    // The answer itself was wrong, not the way to it: its correction starts at once. Everything else is tried again after a while.
@@ -672,6 +675,7 @@ export async function runMissionBatch(model=missionModel,progressed?:()=>Promise
    const capacity=status==='failed'?saved.startCapacity as StartCapacity|undefined:undefined,stopped=capacity!==undefined&&!capacity.fits;
    const stopDetail=stopped?piece(startCapacityDetail(capacity)+(partial.startCapacity===undefined?' Last attempt: '+detail:''),0,600):detail;
    await rpc('commit_mission_work',{p_id:claim.job.id,p_lease:claim.job.lease,p_result:{...saved,detail:stopDetail,diagnostic},p_children:[],p_status:status,p_mission_status:status==='failed'?'blocked':null,p_final:null});
+   if(ceiling)await rpc('project_spending_hold',{p_project:claim.mission.project_id,p_needed:Number(ceiling[1])});
    return {jobId:claim.job.id,status:status==='queued'?'retrying':status==='failed'?'blocked':'waiting'};}
  }
  // The pass ends when every step has ended, also when the failure of one of them could not be saved.

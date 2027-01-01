@@ -71,6 +71,17 @@ function projectControl(text:string):'pause'|'stop'|'resume'|null {
  if(!/resume|continue/i.test(match[1])){if(!directed)return null;return /pause/i.test(match[1])?'pause':'stop';}
  return directed?'resume':null;
 }
+/** "Raise the spending limit to $20": the new total in dollars that the message names, 0 when it names none clearly, and
+ * null when it is about something else. */
+export function spendingLimitRequest(text:string):number|null {
+ const t=actionText(text);
+ if(t.includes('?')||!/^(?:raise|increase|set|change|lower|reduce|extend)\s+(?:(?:the|this|my|its)\s+)?(?:[\w-]+(?:['’]s?)?\s+){0,2}?(?:spending\s+(?:limit|ceiling|cap|budget)|project(?:['’]s)?\s+budget)\b/i.test(t))return null;
+ const amounts=[...t.matchAll(/\$\s?(\d{1,4}(?:\.\d{1,2})?)(?![\d.,]*\d)|\b(\d{1,4}(?:\.\d{1,2})?)\s*(?:dollars|usd)\b/gi)];
+ return amounts.length===1&&!/\bby\b/i.test(t)?Number(amounts[0][1]??amounts[0][2]):0;
+}
+type Spending={ceiling:number;spent:number;reserved:number};
+const dollars=(microusd:number)=>'$'+(microusd/1000000).toFixed(2);
+const spendingText=(s:Spending)=>`${dollars(Number(s.spent)+Number(s.reserved))} of ${dollars(Number(s.ceiling))}`;
 export const isProjectResumeIntent = (text:string) => projectControl(text)==='resume';
 /** Stopping already-bound work must remain available during task ambiguity. */
 export function isProjectStopIntent(text: string): boolean {
@@ -132,6 +143,8 @@ export async function handleProjectChat(input: {
     newSoftwareProject?: boolean;
     /** Current saved project used by the semantic resolver; guards stale chat races. */
     savedProjectId?: string;
+    /** Whether the signed-in owner sent this message. Nobody else decides about spending. */
+    ownerSession?: () => Promise<boolean>;
 }, requestId: string, history: Message[], tracked: boolean): Promise<string | null> {
     const text = input.message.trim();
     const spoken = projectControl(text);
@@ -147,12 +160,13 @@ export async function handleProjectChat(input: {
     const meant = input.developerTurn?.control ?? 'none', pasted = input.developerTurn?.pasted === true;
     // A fixed command keeps working without a model. Everything else is read by meaning.
     const command = spoken ?? (!pasted && (meant === 'stop' || meant === 'pause' || meant === 'resume') ? meant : null);
-    if (!command && meant === 'unavailable') return 'I could not read that message reliably just now, so nothing was started, changed or stopped. Please send it again.';
+    const limit = pasted ? null : spendingLimitRequest(text);
+    if (!command && limit === null && meant === 'unavailable') return 'I could not read that message reliably just now, so nothing was started, changed or stopped. Please send it again.';
     const pending = history.some(m => m.role === 'assistant' && marker.test(m.content) && !['completed', 'stopped','failed'].includes(m.content.match(marker)![1]));
     const newSoftwareProject=input.newSoftwareProject===true && input.softwareBuildIntent===true;
     const semanticStart=input.softwareBuildIntent===true && meant==='none' && !pasted && !input.savedProjectId;
     const start = newSoftwareProject || semanticStart || startProjectIntent(text), follow = followupProjectIntent(text), control = /\b(?:project|progress|status|pause|stop|resume|continue|approve|game|edition|requirement|keyboard|multiplayer)\b|^go ahead|how.{0,12}going/i.test(text);
-    if (!pending && !start && !follow && !control && !command && meant === 'none' && !pasted && !input.savedProjectId && !projectModificationIntent(text))
+    if (limit === null && !pending && !start && !follow && !control && !command && meant === 'none' && !pasted && !input.savedProjectId && !projectModificationIntent(text))
         return null;
     const p = await projectForChat(input.actorId, input.chatId);
     if (p && (p.actor_id !== input.actorId || p.chat_id !== input.chatId)) throw Error('Saved project ownership changed');
@@ -163,6 +177,15 @@ export async function handleProjectChat(input: {
         return projectRpc<Project>('control_work_project', { p_id: p!.id, p_actor: input.actorId, p_chat: input.chatId, p_action: action, ...opts, ...(resumeHash ? {p_hash: resumeHash} : {}) });
     };
     const live = !!p && !['completed', 'stopped', 'failed'].includes(p.status);
+    if (limit !== null && p && live) {
+        if (!limit) return reply(p, 'Tell me the new total for this project, for example "raise the spending limit to $10". Nothing has changed yet.');
+        if (!await input.ownerSession?.()) return reply(p, 'Only the signed-in owner can change the spending limit, so nothing has changed. Use "Owner sign in" in this chat, then send the message again.');
+        if (!tracked) throw Error('Durable tracking is required for a spending authorization');
+        const saved = await projectRpc<Spending & { status: string; held: boolean } | null>('project_authorize_spending', { p_id: p.id, p_actor: input.actorId, p_chat: input.chatId, p_ceiling: Math.round(limit * 1000000) });
+        if (!saved) return reply(p, 'This project has no spending limit of its own, so nothing has changed.');
+        return reply({ ...p, status: saved.status }, `The spending limit of this project is now ${dollars(saved.ceiling)}; ${spendingText(saved)} is used. `
+            + (saved.held ? 'Its next step can cost more than what is left, so it stays stopped.' : saved.status === 'paused' ? 'The project stays paused until you say "continue".' : saved.status === 'running' ? 'Work continues from the saved position.' : 'Nothing else has changed.'));
+    }
     if (!spoken && !pasted && live && meant === 'unclear')
         return reply(p!, 'Do you want me to stop this project, pause it, or leave it as it is? Nothing has changed yet.');
     if (!spoken && !pasted && !live && meant === 'unclear' && input.softwareBuildIntent === true)
@@ -225,9 +248,15 @@ export async function handleProjectChat(input: {
             if(await standingDecides(revised))return reply(revised,'Reviewed research retained. Replanning the specification using the supplied context; your standing authorization covers its scope approval.');
             return reply(revised,revised.detail ?? 'Reviewed research retained; specification and approval will be refreshed.');
         }
-        if(command){if(command==='resume'&&!tracked)throw Error('Durable tracking is required for project resumption');if(command==='resume'&&p.status==='blocked'){const again=p.impediment?.heldFailure?await projectRpc<Project|null>('project_retry_held_failure',{p_id:p.id,p_actor:input.actorId,p_chat:input.chatId}):null;if(again)return reply(again,again.detail!);const recovered=await projectRpc<Project|null>('retry_project_review',{p_id:p.id,p_actor:input.actorId,p_chat:input.chatId});if(recovered)return reply(recovered,recovered.detail!);if(p.profile==='game'&&p.phase==='specification'&&await projectRpc<boolean>('retry_game_specification',{p_id:p.id,p_actor:input.actorId,p_chat:input.chatId})){const repaired=await projectForChat(input.actorId,input.chatId);if(!repaired)throw Error('Recovered project unavailable');return reply(repaired,repaired.detail??'Completing the saved specification.');}}const n=await mutate(command);return reply(n,n.detail!);}
+        if(command==='resume'){
+            if(!tracked)throw Error('Durable tracking is required for project resumption');
+            // "Continue" is no amount: a project that has used its spending limit goes on only with a new one.
+            const used=await projectRpc<Spending|null>('project_spending_hold',{p_project:p.id,p_needed:1});
+            if(used)return reply(p,`This project has used ${spendingText(used)}, its spending limit, so nothing was started. All finished work is saved. To go on, reply "raise the spending limit to $..." with the new total.`);
+        }
+        if(command){if(command==='resume'&&p.status==='blocked'){const again=p.impediment?.heldFailure?await projectRpc<Project|null>('project_retry_held_failure',{p_id:p.id,p_actor:input.actorId,p_chat:input.chatId}):null;if(again)return reply(again,again.detail!);const recovered=await projectRpc<Project|null>('retry_project_review',{p_id:p.id,p_actor:input.actorId,p_chat:input.chatId});if(recovered)return reply(recovered,recovered.detail!);if(p.profile==='game'&&p.phase==='specification'&&await projectRpc<boolean>('retry_game_specification',{p_id:p.id,p_actor:input.actorId,p_chat:input.chatId})){const repaired=await projectForChat(input.actorId,input.chatId);if(!repaired)throw Error('Recovered project unavailable');return reply(repaired,repaired.detail??'Completing the saved specification.');}}const n=await mutate(command);return reply(n,n.detail!);}
         if (/^(?:(?:what(?:'s| is)|show(?: me)?|check|give me|tell me)(?: the)?\s+)?(?:(?:my|the|this)\s+)?(?:project\s+)?(?:status|progress)(?: of (?:the |this |my )?project)?[?!.\s]*$/i.test(text) || /^how.{0,20}(?:going|progressing)[?!.\s]*$/i.test(text) || /^is (?:the project|it) (?:done|finished)[?!.\s]*$/i.test(text) || !pasted && meant === 'status')
-            return reply(p, p.status === 'awaiting_approval' ? await projectRpc<string>('project_scope_proposal', {p_id:p.id}) : `${p.detail ?? p.status}\nCurrent phase: ${p.phase}. Coding jobs used: ${p.cycles}/${p.max_cycles}. I have not marked this project complete.`);
+            return reply(p, p.status === 'awaiting_approval' ? await projectRpc<string>('project_scope_proposal', {p_id:p.id}) : `${p.detail ?? p.status}\nCurrent phase: ${p.phase}. Coding jobs used: ${p.cycles}/${p.max_cycles}. Spent: ${spendingText(await projectRpc<Spending>('project_spending',{p_project:p.id}))}. I have not marked this project complete.`);
         if(inRelease&&!command&&(projectModificationIntent(text)||changesSaved)&&input.softwareBuildIntent===true)return reply(p,inRelease);
         const explicit = /^approve(?: this| the)? project\s+([a-f0-9]{12,64})[.!\s]*$/i.exec(text);
         const bareApproval=/^(?:yes[,\s]*)?(?:approve(?: (?:this |the )?project)?|go ahead|do (?:it|that|this)|proceed)[.!\s]*$/i.test(text);

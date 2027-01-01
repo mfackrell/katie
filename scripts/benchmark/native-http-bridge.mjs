@@ -16,6 +16,7 @@ export function nativeGatewayFailureClass(error){
  if(['GATEWAY_AUTHORITY_UNREADABLE','GATEWAY_RESERVATION_UNANSWERED'].includes(code))return 'authority-unreadable';
  if(['GATEWAY_ADMISSION_DENIED','GATEWAY_REQUEST_EXCEEDS_GRANT','GATEWAY_OUTPUT_LIMIT_DENIED'].includes(code))return 'admission';
  if(code==='GATEWAY_PHASE_BUDGET_EXHAUSTED')return 'plan-exhausted';
+ if(code==='GATEWAY_SPENDING_CEILING')return 'spending-ceiling';
  if(code==='GATEWAY_UNBOUNDED_INPUT_DENIED'||code==='BODY_TOO_LARGE'||error instanceof SyntaxError)return 'request-schema';
  if(code==='GATEWAY_UPSTREAM_UNCERTAIN')return providerCreditExhausted(error.cause?.providerCode)?'provider-credit':'upstream-uncertain';
  return 'gateway-failure';

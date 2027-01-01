@@ -108,7 +108,7 @@ test('only the per-round budget of a streamed request ends a round; every other 
   assert.equal((await plain.post(unstreamed)).status,403);
   assert.deepEqual(plain.failures,['plan-exhausted','plan-exhausted']);
  }finally{await plain.close();}
- for(const [code,kind] of [['GATEWAY_ADMISSION_DENIED','admission'],['GATEWAY_REQUEST_EXCEEDS_GRANT','admission'],['GATEWAY_EXECUTION_STOPPED','authorization'],['GATEWAY_UPSTREAM_UNCERTAIN','upstream-uncertain'],['SOMETHING_ELSE','gateway-failure']]){
+ for(const [code,kind] of [['GATEWAY_ADMISSION_DENIED','admission'],['GATEWAY_REQUEST_EXCEEDS_GRANT','admission'],['GATEWAY_SPENDING_CEILING','spending-ceiling'],['GATEWAY_EXECUTION_STOPPED','authorization'],['GATEWAY_UPSTREAM_UNCERTAIN','upstream-uncertain'],['SOMETHING_ELSE','gateway-failure']]){
   const run=await gateway({caps:{maxCalls:5,maxTokens:1000},roundEnd:()=>true,forward:async()=>{throw Error(code);}});
   try{assert.equal((await run.post(request)).status,403);assert.deepEqual(run.failures,[kind]);}finally{await run.close();}
  }

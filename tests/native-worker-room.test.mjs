@@ -389,6 +389,7 @@ test('after a request that the provider did not answer the round goes on with a 
  const waited=await run([done],reserving([away,{...away,status:503},here]));
  assert.deepEqual([waited.status,waited.said,waited.asked.length,waited.settled,waited.failures,waited.round.calls],[200,'done',1,[5],[],3]);
  const gone=await run([done],reserving([away]));assert.deepEqual([gone.status,gone.asked.length,gone.failures,gone.round.calls],[403,0,['authority-unreadable'],4]);
+ const spent=await run([done],reserving([{...no,error:{message:'PROJECT_SPENDING_CEILING needed=1 spent=5 reserved=0 ceiling=5'}}]));assert.deepEqual([spent.status,spent.asked.length,spent.failures],[403,0,['spending-ceiling']]);
  const refused=await run([done],reserving([no,here]));assert.deepEqual([refused.status,refused.asked.length,refused.failures],[403,0,['admission']]);
  for(const [error,anew] of [[Error('GATEWAY_AUTHORITY_UNREADABLE'),true],[Error('GATEWAY_EXECUTION_STOPPED'),false],[Object.assign(Error('refused'),{code:'ECONNRESET'}),false],
   [Object.assign(Error('GATEWAY_UPSTREAM_UNCERTAIN'),{cause:Error('GATEWAY_AUTHORITY_UNREADABLE')}),true],[Object.assign(Error('GATEWAY_UPSTREAM_UNCERTAIN'),{cause:Error('GATEWAY_EXECUTION_STOPPED')}),false]])

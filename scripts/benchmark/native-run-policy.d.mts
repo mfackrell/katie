@@ -10,6 +10,7 @@ export function nativeStop(input:{kind:NativeStopKind;phase?:string;detail?:unkn
 export function providerCreditExhausted(code:unknown):boolean;
 export function creditStopDetail(code:string):string;
 export function creditStopCode(detail:unknown):string|null;
+export const SPENDING_STOP:string;
 export function unsolvedStopDetail(defect:'application'|'verification',text:string):string;
 export function unsolvedProblem(detail:unknown):{defect:'application'|'verification';text:string}|null;
 export function nativeCapacityFunctionAbsent(error:unknown):boolean;

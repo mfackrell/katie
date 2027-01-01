@@ -84,7 +84,7 @@ export async function forwardAuthorizedModelRequest({
  });
  // Without an answer the reservation may exist: it stays counted, it is not asked for twice, and no call is made.
  if(error&&(status===0||status>=500))throw Error('GATEWAY_RESERVATION_UNANSWERED');
- if(error||typeof id!=='string'||!id){phaseBudget?.release(key);throw Error('GATEWAY_ADMISSION_DENIED');}
+ if(error||typeof id!=='string'||!id){phaseBudget?.release(key);throw Error(String(error?.message).startsWith('PROJECT_SPENDING_CEILING')?'GATEWAY_SPENDING_CEILING':'GATEWAY_ADMISSION_DENIED');}
  try {
   // A refused request may be sent again after a pause: the grant must still be live then.
   const response=await upstream(boundedBody,{beforeRepeat:assertLive});

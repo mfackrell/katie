@@ -3,7 +3,7 @@ import {readDeveloperHandoff} from './developer-dispatch-contract.mjs';
 import {readOrdinaryNativeAuthority,readOrdinaryLifecycleCapacity} from './ordinary-native-authority.mjs';
 import {testChangesOf,approvedTestChanges} from './native-test-changes.mjs';
 import {executeNativeDevelopmentLifecycle,nativeProgressIdentity,compactNativeLifecycle} from './native-development-lifecycle.mjs';
-import {readNativeDeliveryPlan,createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopError,classifyNativeStop,creditStopDetail,nativeCapacityFunctionAbsent,NATIVE_RUN_POLICY} from './native-run-policy.mjs';
+import {readNativeDeliveryPlan,createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopError,classifyNativeStop,creditStopDetail,SPENDING_STOP,nativeCapacityFunctionAbsent,NATIVE_RUN_POLICY} from './native-run-policy.mjs';
 import {readVerificationResult,boundVerificationResult,verificationInconclusive,verificationStopSummary,verificationLogTail} from './native-verification-summary.mjs';
 import {recoveryCompletedEvidence,recoveryRefs,recordedRefs,unrecordedRunStart,loadRecoveryDiagnostics,validateRecoveryRecords,prepareRecovery,continueEarlierAttempt,githubRecoveryReader} from './native-wip-recovery.mjs';
 import {checkpointEvidenceStore} from './native-checkpoint-evidence.mjs';
@@ -649,7 +649,7 @@ try{
  diagnostics.failure=sanitizeEvidence(error.message,diagnosticSecrets);
  // Every blocked end carries one typed stop: kind, phase, whether the system may continue it, and the verifier summary.
  try{
-  diagnostics.stop=nativeStop({kind:classifyNativeStop({error,gatewayFailure}),phase:error?.nativeStop?.phase??stopPhase,detail:creditCode?creditStopDetail(creditCode):diagnostics.failure,
+  diagnostics.stop=nativeStop({kind:classifyNativeStop({error,gatewayFailure}),phase:error?.nativeStop?.phase??stopPhase,detail:creditCode?creditStopDetail(creditCode):gatewayFailure==='spending-ceiling'?SPENDING_STOP:diagnostics.failure,
    verification:verificationStopSummary(diagnostics.lifecycleEvidence?.verification)});
   saveDiagnostics();
   console.log('NATIVE_RUN_STOP='+JSON.stringify({kind:diagnostics.stop.kind,phase:diagnostics.stop.phase,continuable:diagnostics.stop.continuable}));
