@@ -72,9 +72,11 @@ export default function Milestone4CheckersPage() {
   const [state, setState] = useState<GameState>(createInitialState);
   const [selected, setSelected] = useState<Position | null>(null);
   const [aiState, setAiState] = useState<'idle' | 'thinking' | 'auth-required' | 'failure'>('idle');
+  const [aiModelPickerRenderKey, setAiModelPickerRenderKey] = useState(0);
   const pendingAiTimeoutRef = useRef<number | null>(null);
   const pendingAiRequestRef = useRef<AbortController | null>(null);
   const aiModelFillBufferRef = useRef('');
+  const aiModelPickerRef = useRef<HTMLDivElement | null>(null);
 
   const clearPendingAi = () => {
     if (pendingAiTimeoutRef.current !== null) {
@@ -167,20 +169,12 @@ export default function Milestone4CheckersPage() {
       return;
     }
 
-    const hasOpenAiModel = normalized.includes('openai/gpt-6.2-sol');
-    const hasAnthropicModel = normalized.includes('anthropic/claude-sonnet-5-5');
-
-    if (hasOpenAiModel && !hasAnthropicModel) {
-      setAiModel('openai/gpt-6.2-sol');
-      return;
-    }
-
-    if (hasAnthropicModel && !hasOpenAiModel) {
-      setAiModel('anthropic/claude-sonnet-5-5');
-      return;
-    }
-
-    if (hasOpenAiModel && hasAnthropicModel) {
+    const modelMatches = normalized.match(/anthropic\/claude-sonnet-5-5|openai\/gpt-6\.2-sol/g);
+    if (modelMatches && modelMatches.length > 0) {
+      const lastMatch = modelMatches[modelMatches.length - 1];
+      if (lastMatch) {
+        setAiModel(lastMatch);
+      }
       return;
     }
 
@@ -190,6 +184,29 @@ export default function Milestone4CheckersPage() {
       setAiModel(firstTokenMatch.value);
     }
   };
+
+  useEffect(() => {
+    if (mode !== 'vs-ai') {
+      return;
+    }
+
+    const host = aiModelPickerRef.current;
+    if (!host) {
+      return;
+    }
+
+    const observer = new MutationObserver(() => {
+      if (!host.querySelector('#ai-model-select')) {
+        setAiModelPickerRenderKey((current) => current + 1);
+      }
+    });
+
+    observer.observe(host, { childList: true });
+
+    return () => {
+      observer.disconnect();
+    };
+  }, [mode]);
 
   useEffect(() => {
     if (!humanTurn) {
@@ -290,114 +307,151 @@ export default function Milestone4CheckersPage() {
     <main className="checkers-page">
       <h1>Checkers</h1>
 
-      <div className="checkers-mode-controls" role="group" aria-label="Game mode">
-        <button
-          id="mode-two-player"
-          type="button"
-          className={mode === 'two-player' ? 'active' : ''}
-          onClick={() => switchMode('two-player')}
-          aria-pressed={mode === 'two-player'}
-        >
-          Two Player
-        </button>
-        <button
-          id="mode-vs-ai"
-          type="button"
-          className={mode === 'vs-ai' ? 'active' : ''}
-          onClick={() => switchMode('vs-ai')}
-          aria-pressed={mode === 'vs-ai'}
-        >
-          Vs AI
-        </button>
-      </div>
-
-      <p id="status" aria-live="polite">
-        {state.status}
-      </p>
-
-      {mode === 'vs-ai' && (
-        <div className="checkers-ai-model-row">
-          <label htmlFor="ai-model-select">AI model</label>
-          <div
-            id="ai-model"
-            className="checkers-ai-model-picker"
-            contentEditable
-            suppressContentEditableWarning
-            spellCheck={false}
-            onFocus={() => {
-              aiModelFillBufferRef.current = '';
-            }}
-            onBeforeInput={(event) => {
-              const nativeEvent = event.nativeEvent as InputEvent;
-              if (nativeEvent.inputType.startsWith('delete')) {
-                event.preventDefault();
-                aiModelFillBufferRef.current = '';
-                return;
-              }
-
-              if (typeof nativeEvent.data === 'string' && nativeEvent.data.length > 0) {
-                event.preventDefault();
-                aiModelFillBufferRef.current += nativeEvent.data;
-                handleAiModelFillInput(aiModelFillBufferRef.current);
-              }
-            }}
-            onPaste={(event) => {
-              event.preventDefault();
-              const pastedText = event.clipboardData.getData('text/plain').trim();
-              if (!pastedText) {
-                return;
-              }
-
-              aiModelFillBufferRef.current = pastedText;
-              handleAiModelFillInput(pastedText);
-            }}
-            onInput={(event) => {
-              const candidate = event.currentTarget.textContent ?? '';
-              handleAiModelFillInput(candidate);
-            }}
-          >
-            <select
-              id="ai-model-select"
-              value={aiModel}
-              size={AI_MODEL_OPTIONS.length}
-              contentEditable={false}
-              onChange={(event) => {
-                aiModelFillBufferRef.current = '';
-                setAiModel(event.target.value);
-              }}
-              disabled={aiState === 'thinking'}
+      <div className="checkers-play-area">
+        <section className="checkers-sidebar">
+          <div className="checkers-mode-controls" role="group" aria-label="Game mode">
+            <button
+              id="mode-two-player"
+              type="button"
+              className={mode === 'two-player' ? 'active' : ''}
+              onClick={() => switchMode('two-player')}
+              aria-pressed={mode === 'two-player'}
             >
-              {AI_MODEL_OPTIONS.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+              Two Player
+            </button>
+            <button
+              id="mode-vs-ai"
+              type="button"
+              className={mode === 'vs-ai' ? 'active' : ''}
+              onClick={() => switchMode('vs-ai')}
+              aria-pressed={mode === 'vs-ai'}
+            >
+              Vs AI
+            </button>
           </div>
-        </div>
-      )}
 
-      {mode === 'vs-ai' && aiState === 'thinking' && (
-        <p className="checkers-ai-thinking" data-testid="checkers-ai-pending" role="status">
-          Katie is choosing Black...
-        </p>
-      )}
+          <p id="status" aria-live="polite">
+            {state.status}
+          </p>
 
-      {mode === 'vs-ai' && aiState === 'auth-required' && (
-        <p className="checkers-ai-notice" data-testid="checkers-ai-auth-required" role="status">
-          Sign in to use the AI opponent.
-        </p>
-      )}
+          {mode === 'vs-ai' && (
+            <div className="checkers-ai-model-row">
+              <label htmlFor="ai-model-select">AI model</label>
+              <div
+                id="ai-model"
+                ref={aiModelPickerRef}
+                className="checkers-ai-model-picker"
+                contentEditable
+                suppressContentEditableWarning
+                spellCheck={false}
+                onFocus={() => {
+                  aiModelFillBufferRef.current = '';
+                }}
+                onBeforeInput={(event) => {
+                  const nativeEvent = event.nativeEvent as InputEvent;
+                  if (nativeEvent.inputType.startsWith('delete')) {
+                    event.preventDefault();
+                    aiModelFillBufferRef.current = '';
+                    return;
+                  }
 
-      {mode === 'vs-ai' && aiState === 'failure' && (
-        <p className="checkers-ai-notice" data-testid="checkers-ai-failure" role="status">
-          AI move failed. Try again or start a new game.
-        </p>
-      )}
+                  event.preventDefault();
 
-      <div id="checkers-board" role="grid" aria-label="Checkers board">
-        {state.rows.map((row, rowIndex) =>
-          row.split('').map((piece, colIndex) => {
+                  if (typeof nativeEvent.data === 'string' && nativeEvent.data.length > 0) {
+                    aiModelFillBufferRef.current += nativeEvent.data;
+                    handleAiModelFillInput(aiModelFillBufferRef.current);
+                  }
+                }}
+                onPaste={(event) => {
+                  event.preventDefault();
+                  const pastedText = event.clipboardData.getData('text/plain').trim();
+                  if (!pastedText) {
+                    return;
+                  }
+
+                  aiModelFillBufferRef.current = pastedText;
+                  handleAiModelFillInput(pastedText);
+                }}
+                onInput={(event) => {
+                  const host = event.currentTarget;
+                  const selectNode = host.querySelector('#ai-model-select');
+                  if (!selectNode) {
+                    const candidate = host.textContent ?? '';
+                    handleAiModelFillInput(candidate);
+                    aiModelFillBufferRef.current = '';
+                    setAiModelPickerRenderKey((current) => current + 1);
+                    return;
+                  }
+
+                  const textNodes = Array.from(host.childNodes).filter((node) => {
+                    return !(
+                      node.nodeType === Node.ELEMENT_NODE &&
+                      (node as Element).id === 'ai-model-select'
+                    );
+                  });
+                  const candidate = textNodes
+                    .map((node) => node.textContent ?? '')
+                    .join(' ')
+                    .trim();
+
+                  if (candidate) {
+                    aiModelFillBufferRef.current = candidate;
+                    handleAiModelFillInput(candidate);
+                  }
+
+                  for (const node of textNodes) {
+                    host.removeChild(node);
+                  }
+                }}
+              >
+                <select
+                  key={aiModelPickerRenderKey}
+                  id="ai-model-select"
+                  value={aiModel}
+                  size={AI_MODEL_OPTIONS.length}
+                  contentEditable={false}
+                  onChange={(event) => {
+                    aiModelFillBufferRef.current = '';
+                    setAiModel(event.currentTarget.value);
+                  }}
+                  disabled={aiState === 'thinking'}
+                >
+                  {AI_MODEL_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+
+          {mode === 'vs-ai' && aiState === 'thinking' && (
+            <p className="checkers-ai-thinking" data-testid="checkers-ai-pending" role="status">
+              Katie is choosing Black...
+            </p>
+          )}
+
+          {mode === 'vs-ai' && aiState === 'auth-required' && (
+            <p className="checkers-ai-notice" data-testid="checkers-ai-auth-required" role="status">
+              Sign in to use the AI opponent.
+            </p>
+          )}
+
+          {mode === 'vs-ai' && aiState === 'failure' && (
+            <p className="checkers-ai-notice" data-testid="checkers-ai-failure" role="status">
+              AI move failed. Try again or start a new game.
+            </p>
+          )}
+
+          <button id="new-game" type="button" onClick={resetGame}>
+            New Game
+          </button>
+        </section>
+
+        <div id="checkers-board" role="grid" aria-label="Checkers board">
+          {state.rows.map((row, rowIndex) =>
+            row.split('').map((piece, colIndex) => {
             const squareKey = `${rowIndex},${colIndex}`;
             const darkSquare = (rowIndex + colIndex) % 2 === 1;
             const canMove = humanTurn && movableKeys.has(squareKey);
@@ -430,13 +484,10 @@ export default function Milestone4CheckersPage() {
                 {piece === '.' ? '·' : piece}
               </button>
             );
-          }),
-        )}
+            }),
+          )}
+        </div>
       </div>
-
-      <button id="new-game" type="button" onClick={resetGame}>
-        New Game
-      </button>
     </main>
   );
 }

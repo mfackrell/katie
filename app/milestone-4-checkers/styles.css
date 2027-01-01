@@ -1,25 +1,33 @@
 .checkers-page {
-  min-height: 100dvh;
-  height: auto;
   width: 100%;
-  display: grid;
-  gap: 0.75rem;
-  align-content: start;
-  justify-items: center;
-  padding: max(0.75rem, env(safe-area-inset-top)) 1rem max(0.6rem, env(safe-area-inset-bottom));
   box-sizing: border-box;
-  grid-template-rows: auto auto auto auto auto;
+  padding: max(0.75rem, env(safe-area-inset-top)) 1rem max(0.75rem, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
   overflow: visible;
-}
-
-.checkers-page > * {
-  max-width: min(100%, 27rem);
-  margin-inline: auto;
 }
 
 .checkers-page h1 {
   margin: 0;
+  width: min(100%, 32rem);
   text-align: center;
+}
+
+.checkers-play-area {
+  width: min(100%, 32rem);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.checkers-sidebar {
+  width: min(100%, 27rem);
+  display: grid;
+  gap: 0.5rem;
+  align-content: start;
 }
 
 .checkers-mode-controls {
@@ -28,34 +36,43 @@
   flex-wrap: wrap;
   justify-content: center;
   width: 100%;
+  position: relative;
+  z-index: 2;
+  isolation: isolate;
 }
 
 .checkers-mode-controls button,
-#new-game,
-#checkers-board button,
+.checkers-page #new-game,
+.checkers-page #checkers-board button,
 .checkers-ai-model-picker,
 .checkers-ai-model-picker select {
   font: inherit;
 }
 
 .checkers-mode-controls button,
-#new-game {
+.checkers-page #new-game {
   flex: 1 1 9rem;
   min-width: 44px;
-  min-height: 46px;
-  padding: 0.55rem 0.8rem;
+  min-height: 56px;
+  padding: 0.6rem 0.85rem;
   border: 1px solid currentColor;
   border-radius: 0.5rem;
   background: Canvas;
+  color: CanvasText;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
 }
 
 .checkers-mode-controls button.active {
   font-weight: 700;
 }
 
-#status {
+.checkers-page #status {
   margin: 0;
   min-height: 1.5em;
+  text-align: center;
 }
 
 .checkers-ai-model-row {
@@ -71,7 +88,7 @@
 .checkers-ai-model-picker {
   width: 100%;
   min-width: 44px;
-  min-height: 46px;
+  min-height: 56px;
   padding: 0.2rem;
   box-sizing: border-box;
   border: 1px solid #374151;
@@ -85,8 +102,8 @@
   display: block;
   width: 100%;
   min-width: 44px;
-  min-height: 46px;
-  height: auto;
+  min-height: 5.6rem;
+  height: 5.6rem;
   padding: 0.2rem 0.35rem;
   line-height: 1.2;
   box-sizing: border-box;
@@ -94,17 +111,18 @@
   border-radius: 0.2rem;
   background: #ffffff;
   color: #111827;
-  color-scheme: light;
 }
 
-#ai-model-select option {
+.checkers-page #ai-model option,
+.checkers-page #ai-model-select option {
   background: #ffffff;
-  color: #111827;
+  color: #111827 !important;
   font-weight: 500;
 }
 
-#ai-model-select option:checked {
-  background: #1e3a8a !important;
+.checkers-page #ai-model option:checked,
+.checkers-page #ai-model-select option:checked {
+  background: #1e40af !important;
   color: #ffffff !important;
   font-weight: 700;
 }
@@ -113,6 +131,7 @@
   margin: 0;
   min-height: 1.25em;
   opacity: 0.85;
+  text-align: center;
 }
 
 .checkers-ai-notice {
@@ -126,18 +145,19 @@
   text-align: center;
 }
 
-#checkers-board {
+.checkers-page #checkers-board {
   width: min(96vw, 30rem);
-  min-width: 356px;
+  min-width: 352px;
   aspect-ratio: 1;
   display: grid;
   grid-template-columns: repeat(8, 1fr);
   grid-template-rows: repeat(8, 1fr);
   border: 2px solid #2f2f2f;
   border-radius: 0;
-  overflow: visible;
-  align-self: start;
   box-sizing: border-box;
+  overflow: visible;
+  position: relative;
+  z-index: 1;
 }
 
 .checker-cell {
@@ -199,6 +219,19 @@
   box-shadow: inset 0 0 0 3px #3b82f6;
 }
 
+@media (max-width: 430px) {
+  .checkers-page {
+    gap: 0.6rem;
+    padding-top: max(0.35rem, env(safe-area-inset-top));
+    padding-bottom: max(0.6rem, env(safe-area-inset-bottom));
+  }
+
+  .checkers-play-area {
+    width: min(100%, 29rem);
+    gap: 0.6rem;
+  }
+}
+
 @media (prefers-color-scheme: dark) {
   .checkers-ai-notice {
     color: #ffe7ec;
@@ -206,7 +239,7 @@
     border-color: #f3a4b8;
   }
 
-  #checkers-board {
+  .checkers-page #checkers-board {
     border-color: #d4d4d8;
   }
 
@@ -219,12 +252,18 @@
   .checkers-ai-model-picker select {
     background: #0f172a;
     color: #f8fafc;
-    color-scheme: dark;
   }
 
-  #ai-model-select option {
+  .checkers-page #ai-model option,
+  .checkers-page #ai-model-select option {
     background: #0f172a;
-    color: #f8fafc;
+    color: #f8fafc !important;
+  }
+
+  .checkers-page #ai-model option:checked,
+  .checkers-page #ai-model-select option:checked {
+    background: #60a5fa !important;
+    color: #0b1320 !important;
   }
 
   .checker-cell.light {
@@ -236,64 +275,78 @@
     background: #4a2b14;
     color: #fff7ea;
   }
-
-  #ai-model-select option:checked {
-    background: #60a5fa !important;
-    color: #0b1320 !important;
-  }
 }
 
 @media (orientation: landscape) and (max-height: 500px) {
   .checkers-page {
-    padding-top: max(5rem, env(safe-area-inset-top));
-    padding-right: max(0.35rem, env(safe-area-inset-right));
+    gap: 0.4rem;
+    padding-top: max(0.45rem, env(safe-area-inset-top));
+    padding-right: max(0.4rem, env(safe-area-inset-right));
     padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
-    padding-left: max(0.35rem, env(safe-area-inset-left));
-    gap: 0.25rem;
-    grid-template-rows: auto auto auto auto auto;
+    padding-left: max(0.4rem, env(safe-area-inset-left));
   }
 
   .checkers-page h1 {
-    font-size: clamp(1.2rem, 4.8vh, 1.7rem);
-    line-height: 1.1;
+    font-size: clamp(1.05rem, 4.3vh, 1.4rem);
+    line-height: 1.05;
   }
 
-  #status {
-    min-height: 1.2em;
+  .checkers-play-area {
+    width: min(100%, calc(352px + 14rem + 0.7rem));
+    max-width: none;
+    display: grid;
+    grid-template-columns: 352px minmax(11rem, 14rem);
+    column-gap: 0.7rem;
+    align-items: start;
+    justify-content: center;
+  }
+
+  .checkers-sidebar {
+    grid-column: 2;
+    max-width: none;
+    width: 100%;
+    gap: 0.35rem;
+    position: relative;
+    z-index: 2;
   }
 
   .checkers-mode-controls {
     flex-wrap: nowrap;
-    gap: 0.35rem;
+    gap: 0.3rem;
   }
 
-  .checkers-mode-controls button {
-    flex: 1 1 0;
+  .checkers-mode-controls button,
+  .checkers-page #new-game {
+    min-height: 56px;
+    padding: 0.45rem 0.55rem;
   }
 
-  .checkers-page > * {
-    max-width: min(100%, 22.5rem);
-  }
-
-  #checkers-board {
-    width: min(100%, 22.5rem);
+  .checkers-page #status {
+    min-height: 1.2em;
   }
 
   .checkers-ai-model-row {
-    grid-template-columns: auto 1fr;
-    align-items: center;
-    gap: 0.35rem;
+    gap: 0.2rem;
   }
 
   .checkers-ai-model-row label {
     text-align: left;
-    white-space: nowrap;
+  }
+
+  .checkers-page #checkers-board {
+    grid-column: 1;
+    width: 352px;
+    min-width: 352px;
+  }
+
+  .checker-cell {
+    font-size: clamp(0.88rem, 5.1vh, 1.2rem);
   }
 }
 
-@media (min-width: 900px) {
+@media (min-width: 900px) and (pointer: fine) {
   .checkers-mode-controls button,
-  #new-game,
+  .checkers-page #new-game,
   .checkers-ai-model-picker,
   .checkers-ai-model-picker select,
   .checker-cell {
