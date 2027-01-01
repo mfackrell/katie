@@ -59,7 +59,7 @@ export type Project = {
     detail: string | null;
     result: string | null;
     completion_contract?: { version: number; ownerAgentId: string; outcome: string; scopeHash: string | null; stoppingCondition: string };
-    impediment?: { kind: 'failed' | 'blocked'; step: string; impediment: string; attempted: string[]; minimumAction: string } | null;
+    impediment?: { kind: 'failed' | 'blocked'; step: string; impediment: string; attempted: string[]; minimumAction: string; heldFailure?: boolean } | null;
 };
 export type Run = {
     created_at: string;
