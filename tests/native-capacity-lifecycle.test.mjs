@@ -23,6 +23,8 @@ async function run({testResults=[true],verdicts=['pass','pass'],infrastructure=f
  if(authority)context.proof.approvalId=authority.current;
  // Names read where a run under a plan removes what the verification left behind: this verifier leaves nothing.
  Object.assign(context,{protectedGitConfig:[],execFileSync:()=>''});
+ // No repair was recorded before this run, and nothing was changed for a further one.
+ Object.assign(context,{priorRepairIterations:[],furtherAttempt:false});
  // This candidate changes no test that the project started with.
  context.testChangesOf=()=>[];
  Object.assign(context,{nativeProgressIdentity:listing=>listing,wipContext:{baseSha:'a'.repeat(40),allowedPaths:[]}});
@@ -38,7 +40,7 @@ test('deterministic failure reaches the same bounded repair even when initial so
 test('the host retries a recorded stop without progress only under another approval of a delivery plan',async()=>{
  const head='a'.repeat(40);
  const stalled=()=>({phase:'repair',completedCheckpointSha:head,lastCompleted:{phase:'review',verification:{head,passed:false,detail:'failed'},repairPerformed:true,
-  adaptiveRepair:{version:2,iteration:1,seen:[],stagnant:1,failureSignature:null,nextAction:'repair',candidateHead:head,pendingRepair:null},stopReason:'no_meaningful_progress'}});
+  adaptiveRepair:{version:2,iteration:1,nextAction:'repair',candidateHead:head,pendingRepair:null},stopReason:'no_meaningful_progress'}});
  // The approval that recorded the stop, and any run outside a delivery plan, never repeats it.
  for(const options of [{authority:{recorded:'approval-1',current:'approval-1'}},{}]){
   const refused=await run({recovery:stalled(),testResults:[false,true],...options});
@@ -52,7 +54,7 @@ test('the host retries a recorded stop without progress only under another appro
 test('an interrupted repair is finished before anything is verified again',async()=>{
  const head='a'.repeat(40),review={phase:'final-review',reviewedHeadSha:head,verdict:'changes_requested',findings:'The count is wrong'};
  const interrupted=unfinishedSource=>({phase:'repair',completedCheckpointSha:head,unfinishedSource,lastCompleted:{phase:'review',verification:{head,passed:true},review,
-  adaptiveRepair:{version:2,iteration:0,seen:[],stagnant:0,failureSignature:null,nextAction:'repair',candidateHead:head,pendingRepair:null}}});
+  adaptiveRepair:{version:2,iteration:0,nextAction:'repair',candidateHead:head,pendingRepair:null}}});
  // The checkout holds half of the repair: a verification now would judge neither the old candidate nor a new one.
  const resumed=await run({recovery:interrupted(true),testResults:[true]});
  assert.equal(resumed.error,undefined);assert.deepEqual(resumed.phases,['repair','final-review']);assert.deepEqual(resumed.verifications,[true,true],'the new candidate, and the complete suite once');
@@ -121,7 +123,7 @@ test('unchanged source cannot evade no-progress by rewording diagnostics',async(
 });
 test('recovered final review followed by failed repaired verification cannot restore stale passing progress',async()=>{
  const head='head-0';
- const r=await run({recovery:{phase:'final-review',completedCheckpointSha:head,lastCompleted:{verification:{head,passed:true},review:{phase:'review',reviewedHeadSha:head,verdict:'pass',findings:'Initial review'},adaptiveRepair:{version:2,nextAction:'final-review',candidateHead:head,iteration:0,stagnant:0,seen:[]}}},testResults:[false,true],verdicts:['changes_requested','pass','pass']});
+ const r=await run({recovery:{phase:'final-review',completedCheckpointSha:head,lastCompleted:{verification:{head,passed:true},review:{phase:'review',reviewedHeadSha:head,verdict:'pass',findings:'Initial review'},adaptiveRepair:{version:2,nextAction:'final-review',candidateHead:head,iteration:0}}},testResults:[false,true],verdicts:['changes_requested','pass','pass']});
  // Changed deliberately: the restored candidate is verified again first; its stale passing result is not trusted,
  // so the failed re-verification goes straight to repair and the final review only sees the repaired, verified head.
  assert.equal(r.error,undefined);assert.deepEqual(r.phases,['repair','final-review','repair','final-review']);

@@ -148,13 +148,80 @@ export function verificationFacts(structured){
   failures:failed.reduce((sum,stage)=>sum+Math.max(stage.failureCount??0,stage.failures?.length??0,1),0)};
 }
 
-// What "the same failure" means for no-progress detection. Structured failures
-// are deterministic; a raw log is used only when nothing structured exists.
-export function verificationFailureIdentity(verification){
- if(!verification||verification.passed)return null;
- const structured=structuredOf(verification);
- if(!structured)return verification.detail;
- return sha256(canonical(failedStagesOf(structured).map(stage=>({id:stage.id,reason:stage.reason??null,failureCount:stage.failureCount??null,failures:stage.failures??[]}))));
+// ---- The underlying causes of a failure, and how often each was repaired in vain ----
+// A cause is what is wrong with what: the element (or file) and the kind of defect. How many profiles, cells or pixels
+// report it, in which words and in which stage, says nothing about the cause, so none of that is part of it.
+export const plainWords=value=>String(value??'').toLowerCase().replace(/[0-9a-f]{7,64}/g,'#').replace(/\d+/g,'#').replace(/\s+/g,' ').trim();
+const UNREACHED=new Set(['covered-control','unreachable-target','clipped-control','horizontal-overflow']);
+function pageCause(failure){
+ const selector=String(failure.selector??''),element=String(failure.element??'');
+ const subject=/#[A-Za-z][\w-]*/.exec(selector)?.[0]??/^#[A-Za-z][\w-]*/.exec(element)?.[0]??plainWords(element||selector||(failure.action??'')+' '+(failure.message??'')).slice(0,100);
+ const code=String(failure.code??'');
+ return [subject,UNREACHED.has(code)?'cannot be reached':code==='control-size'?'is too small':/-limit$/.test(code)?code:'cannot be seen or used'];
+}
+// The first error that a log without a list of failures names; npm and the bundler print warnings before it.
+const loggedError=text=>/(?:[\w./-]+\.\w+\s+\d+:\d+\s+)?\bError\b:?[^\n]{0,100}/.exec(String(text??''))?.[0]??String(text??'').slice(-120);
+const causeOf=(subject,defect,said)=>{const key=subject+' '+defect;return {id:sha256(key).slice(0,16),subject:plainWords(subject),label:key.slice(0,120),said:String(said??'').replace(/\s+/g,' ').trim().slice(0,200)};};
+function failureCause(stage,failure){
+ const said=failure.detail||failure.message||'';
+ if(failure.selector||failure.element||failure.profiles||['browser','visual'].includes(stage.id))return causeOf(...pageCause(failure),said);
+ const at=failure.file??failure.scenario??stage.id;
+ return causeOf(String(at),[failure.code,failure.task,failure.code?'':plainWords(failure.message??failure.detail).slice(0,80)].filter(Boolean).join(' ')||'fails',said);
+}
+// What is wrong with a candidate: [{id,label,said}], each cause once. `review` is the review of the same candidate.
+export function candidateCauses(verification,review=null){
+ const causes=new Map(),add=cause=>{if(!causes.has(cause.id))causes.set(cause.id,cause);};
+ if(verification&&!verification.passed){
+  const structured=structuredOf(verification);
+  if(!structured)add(causeOf('verification',plainWords(loggedError(verification.detail)),verification.detail));
+  else for(const stage of failedStagesOf(structured)){
+   for(const failure of stage.failures??[])add(failureCause(stage,failure));
+   if(!stage.failures?.length)add(causeOf(stage.id,plainWords(loggedError(stage.reason))||'fails',stage.reason));
+  }
+ }else if(review&&review.verdict!=='pass'){
+  // Only the reviewer can tell whether a finding is the earlier one. It says so (STILL OPEN); other words alone do not.
+  const open=String(review.findings??'').split('\n').find(line=>/\bSTILL OPEN:/.test(line));
+  add({...causeOf('the independent review','rejects the work',open??review.findings),...(open?{}:{repeated:false})});
+ }
+ return [...causes.values()];
+}
+const skippedStages=verification=>(structuredOf(verification)?.stages??[]).some(stage=>stage.status==='skipped'||stage.status==='inconclusive');
+// How often each cause was repaired in vain, from the recorded repairs of the project in their order. The record is the
+// only memory: a new run, plan, assignment or mission reads it and can neither shorten nor restart it. A cause counts
+// when the repair was told of it and it is still there, or when it returns after a repair had removed it. What a
+// verification did not look at (a stage that could not run) counts neither way.
+export function repairsInVain(iterations){
+ const known=new Map();let last=null;
+ // A review that names no earlier finding as still open found something else: the first such answer
+ // counts as no failure, every further one does, because a review that always finds something new must end as well.
+ for(const entry of Array.isArray(iterations)?iterations:[]){
+  const after=entry.causes??candidateCauses(entry.verification,entry.review);
+  const told=entry.before?.causes??(last??[]).map(cause=>cause.id),found=new Set(after.map(cause=>cause.id));
+  for(const id of told)if(!known.has(id))known.set(id,{failed:0,gone:false,others:0,attempts:[]});
+  for(const [id,cause] of known){
+   if(!found.has(id)){if(!skippedStages(entry.verification))cause.gone=true;continue;}
+   if(!told.includes(id)&&!cause.gone)continue;
+   cause.gone=false;
+   if(after.find(({id:found})=>found===id).repeated===false&&!cause.others++)continue;
+   cause.failed++;
+   cause.attempts.push({head:entry.candidateHead??null,approach:String(entry.approach??''),change:String(entry.change??'')});
+  }
+  last=after;
+ }
+ return known;
+}
+// What the next repair is told about the repairs that did not solve one of its problems.
+export function earlierRepairsText(causes,known,policy=NATIVE_RUN_POLICY){
+ const open=causes.filter(cause=>known.get(cause.id)?.failed);
+ if(!open.length)return '';
+ const attempts=new Map();
+ for(const cause of open)for(const attempt of known.get(cause.id).attempts){
+  const entry=attempts.get(attempt.head)??{...attempt,causes:[]};entry.causes.push(cause.label);attempts.set(attempt.head,entry);
+ }
+ const room=Math.floor(policy.earlierRepairsLimit/attempts.size);
+ return clip(['PROBLEMS THAT AN EARLIER REPAIR DID NOT SOLVE. This is the last repair of them. First find out why the earlier one failed, then take a materially different approach, not a variation of it:',
+  ...[...attempts.values()].map(({head,approach,change,causes:unsolved})=>clip(' - Repair '+(head?head.slice(0,12):'(unknown)')+' did not solve: '+unsolved.slice(0,8).join('; ')+'.'
+   +(approach?'\n   Its report: '+approach:'')+(change?'\n   Its change:\n'+change:''),room))].join('\n'),policy.earlierRepairsLimit);
 }
 
 const clip=(text,limit)=>text.length>limit?text.slice(0,Math.max(0,limit-40)).trimEnd()+'\n[truncated to the size bound]':text;

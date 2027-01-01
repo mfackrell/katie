@@ -12,20 +12,21 @@ export const NATIVE_RUNTIME_POLICY=Object.freeze({
 // worker; every other arm keeps the plain configuration.
 export const NATIVE_WORKER=Object.freeze({
  // The SDK sends no reasoning effort for a model it has no data for, and the provider then lets the model answer without
- // any reasoning. Nobody watches a run, so every phase gets the effort the provider recommends for hard, unattended work.
- effort:'high',
+ // any reasoning, so every phase names one. Writing starts with the ordinary effort. A problem that an earlier repair did
+ // not solve, and the independent review, which decides alone, get the higher one.
+ effort:Object.freeze({implementation:'medium',repair:'medium',review:'high','final-review':'high'}),escalatedEffort:'high',
  // Everything one reply may hold, its reasoning included, and how long the provider may take for it. A long request
  // leaves less, but never less than 4,096 tokens. A request that the provider refuses for the moment is sent again after
  // these seconds: a round has many requests, and each failure would end its session.
- replyTokens:32000,replySeconds:900,pauses:Object.freeze([5,20,60]),
+ replyTokens:20000,replySeconds:900,pauses:Object.freeze([5,20,60]),
  // What reaches the model of one command output (about four bytes a token), and the size of the conversation at which
  // the SDK replaces its older part by a summary. One gateway request holds at most 120,000 tokens, the reply included.
  // The summary is all that the session keeps: it never has less room than `handoffTokens`, its reasoning included. Two
  // whole outputs of one more reply still fit beside it; of a longer conversation, the oldest outputs are left out.
- commandOutputTokens:10000,compactTokens:80000,handoffTokens:12000,
+ commandOutputTokens:6000,compactTokens:80000,handoffTokens:12000,
  // Of all that a worker was told, the SDK's summary keeps 80,000 bytes and cuts the middle out of the rest. An owner request
  // that does not fit there with the platform's own instructions is read from its file instead of standing in the prompt.
- promptRequestBytes:69600,
+ promptRequestBytes:68800,
  // The further turns of one phase instance, all of them inside its request cap.
  continuations:6,unchangedTurns:3
 });

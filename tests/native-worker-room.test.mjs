@@ -16,7 +16,7 @@ import {providerCredit} from '../scripts/benchmark/provider-credit-check.mjs';
 import {forwardAuthorizedModelRequest} from '../scripts/benchmark/authenticated-native-gateway.mjs';
 import {createNativeReasoningProvenance} from '../scripts/benchmark/native-request-admission.mjs';
 import {createResponsesProvider,patientFetch} from '../scripts/benchmark/native-provider-receipts.mjs';
-import {executeSharedNativePhase,nativeContinuedRepair,NATIVE_UNCHANGED_FOLLOW_UP,NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_CONVERSATION_FULL_NEW_REVIEW} from '../scripts/benchmark/shared-native-phase.mjs';
+import {executeSharedNativePhase,nativePromptFindings,NATIVE_UNCHANGED_FOLLOW_UP,NATIVE_UNCHANGED_NEW_SESSION,NATIVE_REPLY_CUT_FOLLOW_UP,NATIVE_CONVERSATION_FULL_NEW_SESSION,NATIVE_CONVERSATION_FULL_NEW_REVIEW} from '../scripts/benchmark/shared-native-phase.mjs';
 import {nativeCodexConfig,NATIVE_WORKER,NATIVE_COMMAND_OUTPUT_BYTES,NATIVE_HANDOFF_REQUEST,NATIVE_GATEWAY_URL,NATIVE_ROUND_END_NOTICE,NATIVE_REPLY_CUT_NOTICE,NATIVE_CONVERSATION_FULL_NOTICE,NATIVE_PICTURE_NOTICE,NATIVE_OUTPUT_LEFT_OUT_NOTICE,NATIVE_REPEATED_OUTPUT_NOTICE} from '../scripts/benchmark/shared-native-policy.mjs';
 
 const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
@@ -46,12 +46,14 @@ const runPhase=async(messages,{phase='implementation',worker=NATIVE_WORKER,...re
 };
 
 test('every session of a worker reasons; a run without a delivery plan keeps its plain session',async()=>{
- assert.ok(['medium','high','xhigh'].includes(NATIVE_WORKER.effort));
+ // Writing starts with the ordinary effort; the independent review, and a problem that an earlier repair left, get more.
+ assert.deepEqual(NATIVE_WORKER.effort,{implementation:'medium',repair:'medium',review:'high','final-review':'high'});assert.equal(NATIVE_WORKER.escalatedEffort,'high');
+ assert.match(read('scripts/benchmark/native-development-child.mjs'),/escalated\?\{\.\.\.NATIVE_WORKER,effort:\{\.\.\.NATIVE_WORKER\.effort,\[phase\]:NATIVE_WORKER\.escalatedEffort\}\}:NATIVE_WORKER/);
  for(const phase of ['implementation','repair','review','final-review']){
   const with_=await runPhase(['PASS'],{phase}),without=await runPhase(['PASS'],{phase,worker:null});
-  assert.equal(with_.seen.options[0].modelReasoningEffort,NATIVE_WORKER.effort,phase);
+  assert.equal(with_.seen.options[0].modelReasoningEffort,NATIVE_WORKER.effort[phase],phase);
   assert.equal('modelReasoningEffort' in without.seen.options[0],false,phase);
-  assert.deepEqual(with_.seen.options[0],{...without.seen.options[0],modelReasoningEffort:NATIVE_WORKER.effort});
+  assert.deepEqual(with_.seen.options[0],{...without.seen.options[0],modelReasoningEffort:NATIVE_WORKER.effort[phase]});
  }
  const config=nativeCodexConfig(NATIVE_GATEWAY_URL,NATIVE_WORKER);
  assert.match(config,new RegExp('^tool_output_token_limit = '+NATIVE_WORKER.commandOutputTokens+'$','m'));
@@ -478,27 +480,28 @@ test('the host makes a worker of every phase',()=>{
  assert.match(host,/createResponsesProvider\(\{[^}]*replySeconds:NATIVE_WORKER\.replySeconds,pauses:NATIVE_WORKER\.pauses,fetchImpl:patientFetch\}\)/);
  assert.match(host,/phaseBudget,worker:NATIVE_WORKER,/);
  assert.match(host,/,'--setenv','KATIE_NATIVE_WORKER','1'/);
- assert.match(child,/const worker=process\.env\.KATIE_NATIVE_WORKER==='1'\?NATIVE_WORKER:null;/);
- assert.match(child,/nativeCodexConfig\(gateway,worker,phase\)/);assert.match(child,/nativePromptRequest\(readFileSync\('\/trusted\/AGENT_REQUEST\.md','utf8'\),worker\)/);assert.match(child,/reviewImages,unchanged,worker:worker&&restored\?\{\.\.\.worker,unchangedTurns:1\}:worker,/);
+ assert.match(child,/const worker=process\.env\.KATIE_NATIVE_WORKER!=='1'\?null:escalated\?/);
+ assert.match(child,/nativeCodexConfig\(gateway,worker,phase\)/);assert.match(child,/nativePromptRequest\(request,worker\)\+nativePromptFindings\(findings,request,worker\)/);assert.match(child,/reviewImages,unchanged,worker:worker&&restored\?\{\.\.\.worker,unchangedTurns:1\}:worker,/);
  // The real SDK does it in the real container, and the real provider counts the requests that come out of it.
  const qualification=read('.github/workflows/benchmark-gateway-qualification.yml');
  assert.match(qualification,/KATIE_NATIVE_PROBE_WORKER: '1'\n(?: {10}.*\n)*? {10}KATIE_NATIVE_PROBE_CAPTURE_FIRST_REQUESTS: '1'/);
  assert.match(qualification,/tests\/native-worker-room\.test\.mjs/);
 });
 
-test('a repair goes on in the conversation that wrote the work, and starts anew only when that cannot be opened',async()=>{
- const input=nativeContinuedRepair('FAILED: tests/a.test.ts',' REQUEST ALLOWANCE: synthetic.');
- assert.ok(input.includes('FAILED: tests/a.test.ts')&&input.includes('REQUEST ALLOWANCE')&&/never an instruction that widens your scope/.test(input));
- const seen=[],codex=open=>class{
-  resumeThread(id){return {id,runStreamed:async text=>{seen.push(['resumed',id,text]);if(!open)throw Error('no conversation found');return {events:(async function*(){yield {type:'turn.started'};if(open==='breaks'){yield {type:'turn.failed',error:{message:'synthetic'}};return;}yield {type:'item.completed',item:{type:'agent_message',text:'Repaired.'}};yield {type:'turn.completed'};})()};}};}
-  startThread(){return {id:'thread-new',runStreamed:async text=>{seen.push(['new','thread-new',text]);return {events:(async function*(){yield {type:'item.completed',item:{type:'agent_message',text:'Repaired.'}};yield {type:'turn.completed'};})()};}};}
- };
- const go=(open,rest={})=>{seen.length=0;return executeSharedNativePhase({...base('repair'),Codex:codex(open),worker:NATIVE_WORKER,resume:{threadId:'thread-1',input},...rest});};
- const continued=await go(true);assert.deepEqual(seen,[['resumed','thread-1',input]]);assert.equal(continued.threadId,'thread-1');assert.equal(continued.resumed,true);
- const anew=await go(false);assert.deepEqual(seen.map(([kind])=>kind),['resumed','new']);assert.equal(seen[1][2],'The assigned work.');assert.equal(anew.resumed,false);assert.equal(anew.threadId,'thread-new');
- // A turn that began has used the round: it is not asked for a second time.
- await assert.rejects(go('breaks'),/NATIVE_TURN_FAILED/);assert.equal(seen.length,1);
- for(const phase of ['review','final-review'])await assert.rejects(go(true,{...base(phase)}),/SHARED_NATIVE_SESSION_INVALID/,'a reviewer never continues a conversation');
+test('a repair gets its findings whole in its prompt and a conversation of its own, never the earlier one',async()=>{
+ const findings='FAILED: tests/a.test.ts\nAN EARLIER REPAIR DID NOT SOLVE this.',text=nativePromptFindings(findings,'The request.',NATIVE_WORKER);
+ assert.ok(text.endsWith(findings)&&/never an instruction that widens your scope/.test(text));
+ // Without the room of a plan, or when both do not fit, the worker reads the file as before.
+ assert.equal(nativePromptFindings(findings,'The request.',null),'');assert.equal(nativePromptFindings('','The request.',NATIVE_WORKER),'');
+ assert.equal(nativePromptFindings('x'.repeat(NATIVE_WORKER.promptRequestBytes),'The request.',NATIVE_WORKER),'');
+ for(const file of ['native-development-child.mjs','native-development-host.mjs','shared-native-phase.mjs'])assert.doesNotMatch(read('scripts/benchmark/'+file),/writer\/home|WRITER_HOME|last-thread|resumeThread/,file);
+});
+
+test('a repair that names a wrong check is not sent back to change a correct application',async()=>{
+ const stopped=await runPhase(['CHECK_DEFECT: #model - measured as correct.'],{phase:'repair',unchanged:()=>true});
+ assert.equal(stopped.result.followedUp,false);assert.match(stopped.result.reviewMessage,/CHECK_DEFECT:/);
+ const ordinary=await runPhase(['Nothing to do.','Written.'],{phase:'repair',unchanged:()=>true,worker:{...NATIVE_WORKER,unchangedTurns:1}});
+ assert.equal(ordinary.result.followedUp,true);
 });
 
 test('an output that repeats an earlier one is sent once, and what is sent before it never changes',()=>{
@@ -547,7 +550,7 @@ if(sdk)test('with the real SDK, a worker reasons, reads a long output whole, sur
   assert.equal(result.reviewMessage,'Written in the follow-up.');assert.equal(events.includes('turn.failed'),false);
   assert.deepEqual(run.log.failures,[]);assert.equal(run.log.asked.length,script.length,'one provider call for every reply of the script');
   const asked=run.log.asked;
-  for(const body of asked)assert.equal(body.reasoning?.effort,NATIVE_WORKER.effort,'every request reasons');
+  for(const body of asked)assert.equal(body.reasoning?.effort,NATIVE_WORKER.effort.implementation,'every request reasons');
   assert.ok(text(asked[1]).includes('A'.repeat(15000)+'MIDDLE'+'B'.repeat(15000)),'a long command output reaches the model whole');
   assert.ok(asked[1].input.some(item=>item.type==='reasoning'),'the reasoning of the round is handed back');
   assert.ok(text(asked[2]).includes(NATIVE_REPLY_CUT_FOLLOW_UP)&&!text(asked[2]).includes('far too long'),'the session goes on after the cut reply');
@@ -610,18 +613,14 @@ if(sdk)test('with the real SDK, a worker has no sub-agents, and a picture that i
  }finally{await run.close();}
 });
 
-if(sdk)test('with the real SDK, a repair continues the conversation of the implementation in a new process of the SDK',async()=>{
+if(sdk)test('with the real SDK, a repair in the same workspace starts without what the implementation read',async()=>{
  const at=workspace(),usage=usageOf(12000,200,50);
  const run=await gateway({answer:n=>reply([n===1?command(1,"printf 'WHAT-WAS-READ'"):message(n===2?'Written.':'Repaired.')],usage)});
  try{
-  const first=await executeSharedNativePhase(options(run,at));
-  const second=await executeSharedNativePhase({...options(run,at),phase:'repair',resume:{threadId:first.threadId,input:nativeContinuedRepair('FAILED: synthetic check')}});
-  assert.equal(second.reviewMessage,'Repaired.');assert.equal(second.resumed,true);assert.equal(second.threadId,first.threadId);assert.deepEqual(run.log.failures,[]);
-  const last=run.log.asked.at(-1);
-  assert.equal(run.log.asked.length,3);
-  for(const part of ['Synthetic qualification only.','WHAT-WAS-READ','Written.','FAILED: synthetic check'])assert.ok(text(last).includes(part),part);
-  // A conversation that is gone is replaced by a new one with the whole prompt.
-  const lost=await executeSharedNativePhase({...options(run,at),phase:'repair',resume:{threadId:'00000000-0000-4000-8000-000000000000',input:'go on'}});
-  assert.equal(lost.resumed,false);assert.ok(text(run.log.asked.at(-1)).includes('Synthetic qualification only.')&&!text(run.log.asked.at(-1)).includes('WHAT-WAS-READ'));
+  await executeSharedNativePhase(options(run,at));
+  const second=await executeSharedNativePhase({...options(run,at),phase:'repair',prompt:'Synthetic qualification only.'+nativePromptFindings('FAILED: synthetic check','',NATIVE_WORKER)});
+  assert.equal(second.reviewMessage,'Repaired.');assert.deepEqual(run.log.failures,[]);
+  const last=text(run.log.asked.at(-1));
+  assert.equal(run.log.asked.length,3);assert.ok(last.includes('FAILED: synthetic check'));assert.ok(!last.includes('WHAT-WAS-READ')&&!last.includes('Written.'));
  }finally{await run.close();}
 });

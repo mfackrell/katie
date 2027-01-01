@@ -43,7 +43,7 @@ test('a failure of the complete suite is repaired, and the repaired commit passe
 test('a run that ended before the complete suite goes on with it, without another paid review',async()=>{
  const head=sha(7),decision={verdict:'pass',findings:'good',reviewedHeadSha:head};
  const f=await run({recovery:{phase:'final-review',completedCheckpointSha:head,lastCompleted:{verification:{passed:true,head},review:decision,initialReview:decision,
-  adaptiveRepair:{version:2,iteration:0,seen:[],stagnant:0,failureSignature:null,nextAction:'complete',candidateHead:head,pendingRepair:null}}}});
+  adaptiveRepair:{version:2,iteration:0,nextAction:'complete',candidateHead:head,pendingRepair:null}}}});
  assert.ifError(f.error);assert.deepEqual(f.calls,['related','suite']);
 });
 

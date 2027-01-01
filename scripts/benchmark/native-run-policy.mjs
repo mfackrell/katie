@@ -37,11 +37,15 @@ export const NATIVE_RUN_POLICY=Object.freeze({
  // plan is validated by the database against the platform maxima; the host only
  // requires values it can enforce (non-negative safe integers).
  planLimits:Object.freeze({minRunSeconds:60}),
+ // A problem is repaired at most this often in vain, over all runs, plans, assignments and missions of a project.
+ repairsPerCause:2,
  // Bounded evidence sizes (characters).
  stopDetailLimit:400,
  stopSummaryLimit:1600,
  stopFailedStagesLimit:12,
  repairFindingsLimit:16000,
+ earlierRepairsLimit:6000,
+ repairChangeLimit:2400,
  reviewFindingsLimit:8000,
  verificationLogTailLimit:4000,
  structuredFailuresPerStage:25,
@@ -249,6 +253,15 @@ export const creditStopDetail=code=>CREDIT_STOP+code;
 export function creditStopCode(detail){
  const code=typeof detail==='string'&&detail.startsWith(CREDIT_STOP)?detail.slice(CREDIT_STOP.length):null;
  return providerCreditExhausted(code)?code:null;
+}
+// The stop of a problem that stays after its last repair names the problem and where its defect lies: in the application,
+// or in the check, when the worker measured the application as correct. It never passes anything; it only says who acts next.
+const UNSOLVED={application:'Two repairs did not solve the same problem: ',verification:'The check itself looks wrong, not the application: '};
+export const unsolvedStopDetail=(defect,text)=>UNSOLVED[defect]+text;
+export function unsolvedProblem(detail){
+ const text=String(detail??'').replace(/^NATIVE_REPAIR_NO_PROGRESS: /,'');
+ const defect=Object.keys(UNSOLVED).find(kind=>text.startsWith(UNSOLVED[kind]));
+ return defect?{defect,text:text.slice(UNSOLVED[defect].length)}:null;
 }
 // The database itself answers that the capacity function does not exist
 // (PostgreSQL undefined_function, or the REST layer's function-not-found): a

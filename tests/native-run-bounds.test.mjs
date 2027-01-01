@@ -34,7 +34,7 @@ function lifecycle({failures=0,options={},recovery,verdicts=['pass','pass']}={})
    return {phase,reviewedHeadSha:binding.candidateHead,verdict:verdicts[reviews++]??'pass',findings:'independent findings'};
   },
   commitCandidate:async()=>head,
-  verifyCandidate:async h=>{events.push({verify:h});return {head:h,passed:checks++>=failures,detail:'deterministic result '+checks};},
+  verifyCandidate:async h=>{events.push({verify:h});return {head:h,passed:checks++>=failures,detail:'deterministic result of '+'abcdefgh'[checks%8]};},
   ...options});
  return {run,events,phases:()=>events.filter(e=>e.phase).map(e=>e.phase)};
 }
@@ -174,7 +174,7 @@ test('phase caps: the gateway denies the request that would exceed a cap before 
 });
 
 // The pre-grant block of the host, run with fakes.
-const pregrant=host.slice(host.indexOf('let deliveryBounds=null;'),host.indexOf('// A new attempt at a project continues'));
+const pregrant=host.slice(host.indexOf('let deliveryBounds=null;'),host.indexOf('// The development assignments that the project had before this one'));
 const grantRefusal=host.slice(host.indexOf('if(/^DELIVERY_CAPACITY_NOT_GUARANTEED'),host.indexOf('if(issueError||typeof grantId'));
 async function pregrantRun({rpc,authority,grantError}){
  const logs=[],files=[],calls=[];

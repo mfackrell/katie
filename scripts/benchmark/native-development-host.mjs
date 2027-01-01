@@ -207,16 +207,38 @@ if(!deliveryBounds)stopBeforeGrant('the approval carries no enforceable delivery
  console.log('NATIVE_DELIVERY_CAPACITY='+(line.length>4000?line.slice(0,4000):line));
  if(logged.guaranteed!==true)stopBeforeGrant('delivery capacity is not guaranteed for the approved plan',JSON.parse(line.length>4000?'{}':line));
 }
+// The development assignments that the project had before this one, the latest first.
+const earlierAssignments=async()=>{
+ const {data:runs,error}=await db.from('project_runs').select('mission_id,ordinal').eq('project_id',proof.projectId).eq('kind','development').order('ordinal',{ascending:false}).limit(12);
+ if(error)denied('earlier attempts of the project unavailable');
+ if(!runs.length)return [];
+ const {data:jobs,error:failed}=await db.from('mission_assignments').select('id,mission_id').in('mission_id',runs.map(run=>run.mission_id)).eq('role','development');
+ if(failed)denied('earlier attempts of the project unavailable');
+ return runs.flatMap(run=>jobs.filter(job=>job.mission_id===run.mission_id&&job.id!==proof.taskId&&/^[a-f0-9-]{36}$/.test(job.id)));
+};
+// The repairs of an earlier assignment count for this one: an assignment starts with everything that was tried before it.
+if(!priorRepairIterations.length)for(const job of await earlierAssignments()){
+ const {data:earlier,error}=await db.from('agent_tasks').select('external').eq('id',job.id).maybeSingle();
+ const run=earlier?.external?.receipt?.run_id;
+ if(error)denied('repairs of the earlier assignments unavailable');
+ if(!run)continue;
+ const kept=await checkpointEvidenceStore(db).read({taskId:job.id,runId:run}).catch(()=>denied('repairs of the earlier assignments unavailable'));
+ const repairs=kept?.status==='stored'?JSON.parse(kept.content).repairIterations:null;
+ if(Array.isArray(repairs)&&repairs.length){priorRepairIterations=repairs.slice(-64);break;}
+}
+// A recorded change of the part that failed, or the owner's "continue", is good for one more repair of a problem that two
+// repairs did not solve. Each belongs to the latest failure of the project, so the next failure uses it up.
+const latestEvent=async event=>{
+ const {data,error}=await db.from('project_events').select('data').eq('project_id',proof.projectId).eq('event',event).order('created_at',{ascending:false}).limit(1);
+ if(error)denied('failure history of the project unavailable');
+ return data[0]?.data?.approvalId??null;
+};
+const [changedFor,failedFor]=await Promise.all(['developer_native_condition_changed','developer_native_dispatch_failed'].map(latestEvent));
+const furtherAttempt=changedFor!==null&&changedFor===failedFor;
 // A new attempt at a project continues what the attempt before it saved: its files are put into this workspace here, so
 // finished work never depends on a worker choosing to take it over. A run with a checkpoint of its own has them already.
 const continueProject=async()=>{
- if(!proof.projectId)return '';
- const {data:runs,error}=await db.from('project_runs').select('mission_id,ordinal').eq('project_id',proof.projectId).eq('kind','development').order('ordinal',{ascending:false}).limit(12);
- if(error)denied('earlier attempts of the project unavailable');
- if(!runs.length)return '';
- const {data:jobs,error:failed}=await db.from('mission_assignments').select('id,mission_id').in('mission_id',runs.map(run=>run.mission_id)).eq('role','development');
- if(failed)denied('earlier attempts of the project unavailable');
- for(const run of runs)for(const job of jobs.filter(job=>job.mission_id===run.mission_id&&job.id!==proof.taskId&&/^[a-f0-9-]{36}$/.test(job.id))){
+ for(const job of await earlierAssignments()){
   const commit=execFileSync('git',[...protectedGitConfig,'for-each-ref','--sort=-creatordate','--count=1','--format=%(objectname)','refs/tags/katie-wip/'+job.id+'/'],{cwd:boundary.root,encoding:'utf8',timeout:20000}).trim();
   if(commit&&continueEarlierAttempt({workspace:boundary.root,context:wipContext,commit})){
    console.log('NATIVE_EARLIER_ATTEMPT_CONTINUED='+JSON.stringify({commit}));
@@ -241,7 +263,6 @@ if(issueError||typeof grantId!=='string'||!Number.isSafeInteger(executionEpoch)|
 forecastGrantId=grantId;
 const clientToken=randomBytes(32).toString('base64url');
 const root=mkdtempSync(join(tmpdir(),'katie-trusted-gateway-'));
-const writerHome=join(root,'writer-home');mkdirSync(writerHome,{mode:0o700});
 const workerRequestFile=workerRequestView?join(root,'worker-request.md'):requestFile;
 if(workerRequestView)writeFileSync(workerRequestFile,workerRequestView.text,{mode:0o400,flag:'wx'});
 const evidencePath=process.env.KATIE_NATIVE_EVIDENCE_FILE;
@@ -382,7 +403,7 @@ let child=null,stopTimer=null;
 runHandled=true;
 try{
  await new Promise(resolve=>server.listen(socket,resolve));
- const runPhase=async(phase,findings='')=>{
+ const runPhase=async(phase,findings='',escalated=false)=>{
   // All phases reuse the SAME server-side grant and per-request atomic meter.
   // A fresh Codex process/thread is required for independent reviews.
   const supplied=phase==='implementation'?earlierAttempt:findings;
@@ -408,9 +429,7 @@ try{
     '--ro-bind',join(process.env.RUNNER_TEMP,'native-host','shared-native-policy.mjs'),'/trusted/shared-native-policy.mjs',
     ...(supplied?['--ro-bind',join(root,'review-findings.txt'),'/trusted/review-findings.txt']:[]),
     ...(visual?['--ro-bind',visual.directory,'/trusted/visual']:[]),
-    '--ro-bind',workerRequestFile,'/trusted/AGENT_REQUEST.md',
-    // The conversation of the writer, for its next phase of this run. The host never reads what lies there.
-    ...(!reviewing?['--dir','/writer','--bind',writerHome,'/writer/home']:[])
+    '--ro-bind',workerRequestFile,'/trusted/AGENT_REQUEST.md'
    ],
    extraEnv:[
     '--setenv','KATIE_NATIVE_MODEL',approval.model,
@@ -418,7 +437,7 @@ try{
     '--setenv','KATIE_NATIVE_BASELINE_SHA',proof.baselineSha
     ,...(visual?['--setenv','KATIE_NATIVE_VISUAL_REVIEW','1']:[])
     ,'--setenv','KATIE_NATIVE_WORKER','1'
-    ,...(!reviewing?['--setenv','KATIE_NATIVE_WRITER_HOME','/writer/home']:[])
+    ,...(escalated?['--setenv','KATIE_NATIVE_ESCALATED','1']:[])
     // Under a delivery plan, a writing turn that left nothing to commit is followed up (same phase
     // instance, same caps) before the lifecycle judges its progress.
     ,...(!reviewing?['--setenv','KATIE_NATIVE_UNCHANGED_FOLLOW_UP','1','--setenv','KATIE_NATIVE_WRITE_SCOPE',JSON.stringify(wipContext.allowedPaths)]:[])
@@ -440,7 +459,7 @@ try{
   preserveWip();
   if(outcome.code!==0)throw Object.assign(new Error('NATIVE_HOST_DENIED: native '+phase+' failed; evidence retained'),{nativeChildOutcome:outcome});
   lastCompleted={...lastCompleted,phase};
-  if(!reviewing){phaseEvidence.session=output.split('\n').findLast(line=>line.startsWith('NATIVE_WRITER_SESSION='))?.slice(22);return null;}
+  if(!reviewing)return {report:phaseEvidence.finalMessage??''};
   const marker=output.split('\n').filter(x=>x.startsWith('NATIVE_REVIEW_RESULT=')).at(-1);
   if(!marker)denied('missing independent '+phase+' decision');
   let decision;try{decision=JSON.parse(marker.slice('NATIVE_REVIEW_RESULT='.length))}
@@ -487,7 +506,7 @@ try{
    try{
      capacityPhase=phase;capacityReceipts=[];const phaseStarted=Date.now();
      phaseBudget.begin({phase,budget:options?.budget,caps:options?.caps});
-     const result=await runPhase(phase,findings);
+     const result=await runPhase(phase,findings,options?.escalated===true);
      if(capacityReceipts.length&&capacityReceipts.every(r=>Number.isSafeInteger(r.inputTokens)&&Number.isSafeInteger(r.outputTokens))){
       capacityObservations.push({id:process.env.GITHUB_RUN_ID+':'+phase+':'+capacityReceipts[0].operationId,source:'verified_phase_receipts',cohort:project.approved_hash,
        binding:{projectId:project.id,scopeHash:project.approved_hash},stage:({'review':'initial_review','final-review':'final_review'})[phase]??phase,
@@ -605,6 +624,11 @@ try{
   testChanges:head=>testChangesOf((...args)=>git(...args),wipContext.baseSha,head),
   candidateIdentity:()=>git('rev-parse','HEAD^{tree}'),
   progressIdentity:head=>nativeProgressIdentity(git('ls-tree','-r',head),git('rev-parse',head+'^{tree}'),wipContext.allowedPaths),
+  repairHistory:priorRepairIterations,furtherAttempt,
+  describeChange:(from,to)=>{
+   const text=execFileSync('git',[...protectedGitConfig,'diff','--no-ext-diff','--no-textconv','--no-color','--stat','--patch','--unified=1',from,to],{cwd:boundary.root,encoding:'utf8',timeout:20000,maxBuffer:16*1024*1024});
+   return text.slice(0,NATIVE_RUN_POLICY.repairChangeLimit*2).split('\n').map(line=>sanitizeEvidence(line,diagnosticSecrets,400)).join('\n').slice(0,NATIVE_RUN_POLICY.repairChangeLimit);
+  },
   onIteration:evidence=>{diagnostics.repairIterations??=[];if(!diagnostics.repairIterations.some(old=>old.iteration===evidence.iteration&&old.candidateHead===evidence.candidateHead))diagnostics.repairIterations.push(evidence);diagnostics.repairIterations=diagnostics.repairIterations.slice(-64);saveDiagnostics();},
   onCompleted:(evidence,full)=>{diagnostics.lifecycleEvidence=full;lastCompleted={...lastCompleted,...evidence};if(evidence.verification?.head){const action=evidence.adaptiveRepair?.nextAction;activeWipPhase={phase:action==='repair'?'repair':action==='verification'?'review':action==='complete'?'final-review':action??'review',reviewFindings:evidence.review?.findings??'',boundary:true};preserveWip();if(recovery)capacityRecovery={...recovery,phase:activeWipPhase.phase,checkpointSha:diagnostics.wipCheckpoint?.checkpointSha??recovery.checkpointSha,lastCompleted:evidence};}if(evidence.repairPerformed!==true&&recovery?.phase!=='repair'&&evidence.review?.verdict==='pass'&&evidence.verification?.passed)capacityNotRequiredStages.add('repair');}});
  stopPhase='completion';

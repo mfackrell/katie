@@ -405,14 +405,13 @@ function requirePhaseEvidence(record,last){
  if(adaptive?.version===2){
   const action=adaptive.nextAction;
   if(!['implementation','verification','review','final-review','repair','complete'].includes(action)||
-     adaptive.candidateHead!==record.completedCheckpointSha||!Number.isSafeInteger(adaptive.iteration)||adaptive.iteration<0||
-     !Number.isSafeInteger(adaptive.stagnant)||adaptive.stagnant<0||!Array.isArray(adaptive.seen)||adaptive.seen.length>16||
-     adaptive.seen.some(value=>typeof value!=='string'||!/^[a-f0-9]{64}$/.test(value)))fail('invalid adaptive continuation state');
+     adaptive.candidateHead!==record.completedCheckpointSha||!Number.isSafeInteger(adaptive.iteration)||adaptive.iteration<0)fail('invalid adaptive continuation state');
   if(!last.verification||last.verification.head!==record.completedCheckpointSha||typeof last.verification.passed!=='boolean')fail('adaptive verification binding missing');
   const pending=adaptive.pendingRepair;
   if(pending&&(!Number.isSafeInteger(pending.iteration)||![adaptive.iteration,adaptive.iteration+1].includes(pending.iteration)||
      !sha(pending.source)||!sha(pending.before?.head)||typeof pending.before?.passed!=='boolean'||
      !Array.isArray(pending.priorFindings)||pending.priorFindings.length>32||pending.priorFindings.some(f=>typeof f!=='string'||f.length>240)||
+     pending.causes!==undefined&&(!Array.isArray(pending.causes)||pending.causes.length>32||pending.causes.some(id=>typeof id!=='string'||!/^[a-f0-9]{16}$/.test(id)))||
      pending.iteration===adaptive.iteration+1&&(action!=='repair'||pending.before.head!==record.completedCheckpointSha)))fail('invalid pending repair evidence');
   if(action==='verification'&&last.verification.pending!==true)fail('pending verification evidence missing');
   if(['review','final-review','repair','complete'].includes(action)&&last.verification.pending)fail('unfinished verification cannot be accepted');

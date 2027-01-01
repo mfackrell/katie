@@ -316,11 +316,11 @@ test('authenticated clean no-work failure permits initial implementation only wi
 test('adaptive next-action validation rejects missing, mismatched and ambiguous completed evidence',async t=>{
  const f=fixture(t);const last=f.record.lastCompleted;
  last.review.reviewedHeadSha=f.completed;
- last.adaptiveRepair={version:2,nextAction:'repair',candidateHead:f.completed,iteration:2,stagnant:1,seen:['a'.repeat(64)]};
+ last.adaptiveRepair={version:2,nextAction:'repair',candidateHead:f.completed,iteration:2};
  await f.validate();
  for(const mutate of [
   x=>{x.adaptiveRepair.nextAction='unknown';},x=>{x.adaptiveRepair.candidateHead='f'.repeat(40);},
-  x=>{x.adaptiveRepair.iteration=-1;},x=>{x.adaptiveRepair.stagnant=-1;},x=>{x.adaptiveRepair.seen=['not-a-fingerprint'];},
+  x=>{x.adaptiveRepair.iteration=-1;},x=>{x.adaptiveRepair.pendingRepair={iteration:3,source:'a'.repeat(40),before:{head:x.adaptiveRepair.candidateHead,passed:false},priorFindings:[],causes:['not-a-cause']};},
   x=>{x.verification.head='f'.repeat(40);},x=>{x.verification.pending=true;},
   x=>{x.adaptiveRepair.nextAction='complete';},
   x=>{x.adaptiveRepair.nextAction='verification';delete x.verification.pending;}
@@ -384,7 +384,7 @@ test('a repair that follows a failed verification under a delivery plan is recov
  Object.assign(rows.benchmark_native_spending_approvals,{trial_id:null,developer_authority:{version:'ordinary-developer-v1'}});
  Object.assign(rows.benchmark_execution_grants,{trial_id:null,developer_approval_id:'approval'});
  const readOne=async(table,_column,value)=>structuredClone(rows[value]??rows[table]);
- const adaptive={version:2,iteration:1,seen:['e'.repeat(64)],stagnant:1,failureSignature:'d'.repeat(64),nextAction:'repair',candidateHead:head,pendingRepair:null};
+ const adaptive={version:2,iteration:1,nextAction:'repair',candidateHead:head,pendingRepair:null};
  const evidence=(change={})=>({checkpointSha:head,modelCall:f.record.lastCompleted.modelCall,phase:'review',verification:{head,passed:false,detail:'two stages failed'},
   repairPerformed:true,adaptiveRepair:adaptive,stopReason:'no_meaningful_progress',...change});
  const ordinary=completedEvidence=>validateRecoveryRecords({record,task:f.task,context:f.context,project:f.project,accountId:'account',readOne,completedEvidence});
