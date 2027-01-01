@@ -25,7 +25,7 @@ export const NATIVE_WORKER=Object.freeze({
  commandOutputTokens:10000,compactTokens:80000,handoffTokens:12000,
  // Of all that a worker was told, the SDK's summary keeps 80,000 bytes and cuts the middle out of the rest. An owner request
  // that does not fit there with the platform's own instructions is read from its file instead of standing in the prompt.
- promptRequestBytes:70000,
+ promptRequestBytes:69600,
  // The further turns of one phase instance, all of them inside its request cap.
  continuations:6,unchangedTurns:3
 });

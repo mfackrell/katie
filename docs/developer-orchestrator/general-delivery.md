@@ -822,7 +822,9 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   check finds it is a defect, also when the check passes (`functionStandard`). A
   plan may not ask for it either: a goal that a signed-out visitor cannot see is
   proven by its tests, and the browser contract covers existing behaviour near
-  the change (`BROWSER_CONTRACT_RULE`).
+  the change (`BROWSER_CONTRACT_RULE`). Writers and reviewers are told what the
+  page check can operate (`controlStandard`), so that no control is reshaped to
+  suit it.
 - **Related tests during development, the complete suite once.** Every candidate
   passes typecheck, build and browser acceptance, and those test files of the
   suite that concern its change (`--scope related`, `relatedTests` in
