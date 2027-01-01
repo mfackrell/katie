@@ -61,9 +61,10 @@ test('an answer without the required form is corrected at once; after a provider
 });
 
 // The project worker's passes. changes: what each claim finds, and what the project is after it.
-function projects(script) {
+function projects(script, upkeep = []) {
   const claimed = [], owner = {organization_version: 1, status: 'running', phase: 'specification', milestone_index: 0, active_mission_id: null}; let row;
-  const {runProjectPasses} = modules({
+  const {runProjectPasses, runProjectSteps, runProjectBatch} = modules({
+    '@/lib/agents/development': {dispatchOwnerRenewedNativeDevelopment: async () => { claimed.push('dispatch'); return true; }, maintainDeliveryAuthorizations: async () => { claimed.push('upkeep'); const acted = upkeep.shift() ?? 0; if (acted === 'fault') throw Error('fault'); return {inspected: 1, acted}; }},
     '@/lib/projects/store': {projectRuns: async () => [], projectRpc: async (name, args) => {
       if (name === 'claim_work_project') { const step = script.shift(); if (!step) return null; row = {...owner, ...step.after, id: step.id}; claimed.push(step.id); return {...owner, id: step.id, lease: 'lease'}; }
       if (name === 'project_org_schedule') { if (row.fault) throw Error('fault'); return {handled: true}; }
@@ -71,7 +72,7 @@ function projects(script) {
     }},
     '@/lib/data/supabase/admin': {getSupabaseAdminClient: () => ({from: () => { const q = {select: () => q, eq: () => q, maybeSingle: async () => ({data: row})}; return q; }})},
   })('@/lib/projects/worker');
-  return {claimed, run: runProjectPasses};
+  return {claimed, run: runProjectPasses, steps: runProjectSteps, batch: runProjectBatch};
 }
 
 test('a project that a pass brought further gets the next pass at once, and one that waits does not turn in a circle', async t => {
@@ -87,6 +88,17 @@ test('a project that a pass brought further gets the next pass at once, and one 
   await endless.run(); assert.equal(endless.claimed.length, 8);
 });
 
+test('the record, the decision and the dispatch after an ended coding run follow each other at once, never in a circle', async t => {
+  quiet(t);
+  const a = randomUUID(), waits = {}, step = () => ({id: a, after: waits});
+  const ended = projects([step(), null, step(), null, step(), null], [1, 1, 0]);
+  await ended.steps(); assert.deepEqual(ended.claimed, [a, 'dispatch', 'upkeep', a, 'dispatch', 'upkeep', a, 'dispatch', 'upkeep'], 'each act of the upkeep is followed by the dispatch of what it decided');
+  const idle = projects([step()]); await idle.steps(); assert.deepEqual(idle.claimed, [a, 'dispatch', 'upkeep']);
+  const faulty = projects([step()], ['fault']); await faulty.steps(); assert.deepEqual(faulty.claimed, [a, 'dispatch', 'upkeep'], 'a fault waits for the schedule');
+  const endless = projects([], Array(50).fill(1)); await endless.steps(); assert.equal(endless.claimed.filter(name => name === 'dispatch').length, 4);
+  for (const [acted, next] of [[1, 1], [0, 0]]) { let started = 0; await projects([step()], [acted]).batch(async () => { started++; }); assert.equal(started, next, 'the schedule starts the next step when its upkeep did something'); }
+});
+
 test('the route starts the next step through itself, in production only, with its own authorization, and never depends on it', async t => {
   quiet(t);
   const secret = 'x'.repeat(40), log = [], requests = []; let later, answer = async () => new Response(null, {status: 202});
@@ -94,7 +106,7 @@ test('the route starts the next step through itself, in production only, with it
   const original = globalThis.fetch; globalThis.fetch = async (url, init) => { requests.push([url, init]); return answer(); }; t.after(() => { globalThis.fetch = original; });
   const {GET} = modules({
     'next/server': {NextResponse: Response, after: run => { later = run; }},
-    '@/lib/projects/worker': {runProjectBatch: async progressed => { log.push('batch'); await progressed(); return {claimed: 1}; }, runProjectPasses: async () => { log.push('passes'); if (log.fault) throw Error('fault'); }},
+    '@/lib/projects/worker': {runProjectBatch: async progressed => { log.push('batch'); await progressed(); return {claimed: 1}; }, runProjectSteps: async () => { log.push('passes'); if (log.fault) throw Error('fault'); }},
     '@/lib/missions/worker': {runMissionBatch: async (_model, progressed) => { log.push('missions'); await progressed(); return {claimed: 1}; }},
     '@/lib/recovery/worker': {runRecoveryBatch: async () => { log.push('recovery'); }}, '@/lib/executive/autonomous': {reconcileExecutiveFinance: async () => {}}, '@/lib/executive/general': {reconcileExecutiveManagement: async () => {}},
     '@/lib/chat/one-time-image-replay': {runOneSavedImageReplay: async () => {}},

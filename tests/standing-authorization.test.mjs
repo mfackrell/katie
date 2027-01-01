@@ -283,7 +283,7 @@ test('every scheduler pass offers the standing resume, after the delivery upkeep
   const worker = readFileSync(new URL('../lib/projects/worker.ts', import.meta.url), 'utf8');
   const batch = worker.slice(worker.indexOf('export async function runProjectBatch('));
   const maintenance = batch.slice(batch.indexOf('const maintenance=(async()=>{'), batch.indexOf('})();'));
-  const upkeep = maintenance.indexOf('await Promise.resolve().then(maintainDeliveryAuthorizations)');
+  const upkeep = maintenance.indexOf('if(await runDeliveryUpkeep())await progressed?.();');
   const resume = maintenance.indexOf('await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb,');
   assert.ok(upkeep > 0 && resume > upkeep, 'the resume follows the delivery upkeep inside the maintenance sequence');
   assert.ok(maintenance.slice(resume).replace(/\s+/g, ' ').startsWith('await Promise.resolve().then(()=>resumeStandingProjects(getSupabaseAdminClient() as unknown as StandingDb, ' +

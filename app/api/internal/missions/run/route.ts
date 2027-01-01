@@ -1,7 +1,7 @@
 import {reconcileExecutiveFinance} from '@/lib/executive/autonomous';
 import {reconcileExecutiveManagement} from '@/lib/executive/general';
 import {runRecoveryBatch} from '@/lib/recovery/worker';
-import {runProjectBatch,runProjectPasses} from '@/lib/projects/worker';
+import {runProjectBatch,runProjectSteps} from '@/lib/projects/worker';
 import {releaseProductionOrigin} from '@/lib/projects/release';
 import { after,NextRequest,NextResponse } from 'next/server';
 import { assertCronAuth } from '@/lib/runpod/durable-results';
@@ -23,8 +23,8 @@ async function startNext(){
  }catch(error){console.warn('[Missions] The next step waits for the schedule',error instanceof Error?error.name:'unknown');}
 }
 async function runNext(){
- // The project's own pass comes first: it starts the mission whose step can then be claimed.
- await runProjectPasses().catch(error=>console.error('[Projects] Next pass failed',error instanceof Error?error.message:'Unknown error'));
+ // The project's own steps come first: they start the mission whose step can then be claimed, and the next coding run.
+ await runProjectSteps().catch(error=>console.error('[Projects] Next pass failed',error instanceof Error?error.message:'Unknown error'));
  await runMissionBatch(undefined,startNext).catch(error=>console.error('[Missions] Next step failed',error instanceof Error?error.message:'Unknown error'));
 }
 export async function GET(request:NextRequest){
