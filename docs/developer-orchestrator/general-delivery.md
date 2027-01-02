@@ -296,7 +296,7 @@ Every project has a ceiling in dollars for everything it spends, from its resear
   step fits below the same ceiling. The change is recorded as `spending_authorized`
   (`project_authorize_spending`). Provider trials and benchmark projects keep the dollar limits of their own.
 
-### 
+### What a contract states by itself
 
 A decision is stored completely or not at all, so one wrong fact in one contract refused all of it. Leads were asked to copy
 or work out facts that the application already knows. `lib/projects/smart-completion.ts` now states them in every contract a
