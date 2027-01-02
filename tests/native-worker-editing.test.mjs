@@ -172,7 +172,7 @@ test('workers are told how to edit; reviewers are not; the host switches the fol
  assert.match(child,/const followUp=!reviewing&&process\.env\.KATIE_NATIVE_UNCHANGED_FOLLOW_UP==='1';/);
  assert.match(child,/const restored=followUp&&!worktreeMatchesHead\(root,writeScope\)\?worktreeState\(root,writeScope\):null;/);
  assert.match(child,/const unchanged=followUp\?\(\)=>restored\?worktreeState\(root,writeScope\)===restored:worktreeMatchesHead\(root,writeScope\):null;/);
- assert.match(child,/prompt:anchored\+nativePromptRequest\(readFileSync\('\/trusted\/AGENT_REQUEST\.md','utf8'\),worker\),reviewImages,unchanged,worker:/);
+ assert.match(child,/prompt:anchored\+nativePromptRequest\(request,worker\)\+nativePromptFindings\(findings,request,worker\),reviewImages,unchanged,worker:/);
  const host=read('scripts/benchmark/native-development-host.mjs');
  // Only where a delivery plan caps the phase: never under the earlier forecast rules, never for a review. With it go the
  // approved paths, the only ones whose changes the host keeps.

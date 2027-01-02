@@ -15,7 +15,7 @@ const classifier=segment('    let softwareBuildIntent =','    const pdfReviewCon
 const dispatch=segment('    const executiveReply=null','    // A verified, file-only PDF upload');
 const compile=s=>ts.transpileModule(s,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 function fixture(p=project(),options={}){
- const calls=[],prompts=[],before=plain(p),rpc=async(name,args)=>{calls.push({name,args:plain(args)});if(options.rpcError)throw Error(options.rpcError);return {...p,id:args.p_id??p?.id,status:'awaiting_input',spec:null,approval_hash:null,approved_hash:null,verified_sha:null,detail:'Fresh authorization required'};};
+ const calls=[],prompts=[],before=plain(p),rpc=async(name,args)=>{if(name==='project_spending_hold')return null;if(name==='project_spending')return {ceiling:5000000,spent:0,reserved:0};calls.push({name,args:plain(args)});if(options.rpcError)throw Error(options.rpcError);return {...p,id:args.p_id??p?.id,status:'awaiting_input',spec:null,approval_hash:null,approved_hash:null,verified_sha:null,detail:'Fresh authorization required'};};
  let reads=0;
  const db={from:()=>({select(){return this;},order(){return this;},limit:async()=>({data:[],error:null})})};
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},'@/lib/projects/store':{projectForChat:async(a,c)=>{assert.equal(a,actor);assert.equal(c,chat);return options.race&&reads++?{...p,id:randomUUID()}:p;},projectRpc:rpc}});
@@ -116,7 +116,7 @@ function managementResumeFixture(options={}){
  }};
  const {handleProjectChat}=modules({
   '@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
-  '@/lib/projects/store':{projectForChat:async()=>p,projectRpc:async(name,args)=>{order.push('resume');calls.push({name,args:plain(args)});return {...p,status:'running',detail:'Continuing the saved work.'};}},
+  '@/lib/projects/store':{projectForChat:async()=>p,projectRpc:async(name,args)=>{if(name==='project_spending_hold')return null;order.push('resume');calls.push({name,args:plain(args)});return {...p,status:'running',detail:'Continuing the saved work.'};}},
   '@/lib/projects/management-context':{...modules()('@/lib/projects/management-context'),buildManagementDecisionContext:(input)=>{
    order.push('preflight');preflights.push([input.project.id,input.principalId]);
    assert.equal(input.evidence.find(e=>e.id===jobId).status,'running');

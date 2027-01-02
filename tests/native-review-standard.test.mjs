@@ -34,6 +34,7 @@ test('changes are requested only for a defect against the request, never for a p
  const grounds=constant('reviewStandard');
  assert.match(grounds,/^GROUNDS FOR CHANGES_REQUESTED: only a defect, which is a requirement of the request that the work does not meet, behaviour that is wrong or unsafe, or a change outside the approved scope\./);
  assert.match(grounds,/A preference that the request does not state \(naming, structure, style, placement\) is not a defect/);
+ assert.match(grounds,/begin its line with STILL OPEN: and name it as before; say so only when it is the same defect\./);
  assert.match(grounds,/never a reason for CHANGES_REQUESTED\.$/);
 });
 

@@ -1,0 +1,216 @@
+{
+ "about": "The specification missions of one recorded project, in order: the attempts and model calls of each step and how it ended. The identifiers and texts of the plan are left out.",
+ "missions": [
+  {
+   "status": "blocked",
+   "corrects": false,
+   "calls": 10,
+   "jobs": [
+    {
+     "role": "compose",
+     "attempts": 3,
+     "calls": 10,
+     "status": "failed",
+     "result": {
+      "specificationValidationFeedback": "Invalid game specification: The definition of done is incomplete. Live check \"live-regression-smoke\" proves nothing: it must use the product (click, clickAny, fill) and afterwards read a result (expectText, expectMatch, expectApi, expectResponse)",
+      "detail": "Invalid game specification: The definition of done is incomplete. Live check \"live-regression-smoke\" proves nothing: it must use the product (click, clickAny, fill) and afterwards read a result (expectText, expectMatch, expectApi, expectResponse)"
+     }
+    }
+   ]
+  },
+  {
+   "status": "blocked",
+   "corrects": true,
+   "calls": 14,
+   "jobs": [
+    {
+     "role": "compose",
+     "attempts": 1,
+     "calls": 6
+    },
+    {
+     "role": "review",
+     "attempts": 1,
+     "calls": 2,
+     "result": {
+      "verdict": "revise"
+     }
+    },
+    {
+     "role": "revise",
+     "attempts": 3,
+     "calls": 6,
+     "status": "failed",
+     "result": {
+      "specificationValidationFeedback": "Invalid game specification: [\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"number\",\n    \"received\": \"object\",\n    \"path\": [\n      \"definitionOfDone\",\n      \"context\",\n      0\n    ],\n    \"message\": \"Expected number, received object\"\n  }\n]",
+      "detail": "Invalid game specification: [\n  {\n    \"code\": \"invalid_type\",\n    \"expected\": \"number\",\n    \"received\": \"object\",\n    \"path\": [\n      \"definitionOfDone\",\n      \"context\",\n      0\n    ],\n    \"message\": \"Expected number, received object\"\n  }\n]"
+     }
+    }
+   ]
+  },
+  {
+   "status": "blocked",
+   "corrects": true,
+   "calls": 10,
+   "jobs": [
+    {
+     "role": "compose",
+     "attempts": 3,
+     "calls": 10,
+     "status": "failed",
+     "result": {
+      "specificationValidationFeedback": "Invalid game specification: Game contract invalid: resolve game rules and blocking unknowns before coding",
+      "detail": "Invalid game specification: Game contract invalid: resolve game rules and blocking unknowns before coding"
+     }
+    }
+   ]
+  },
+  {
+   "status": "blocked",
+   "corrects": true,
+   "calls": 10,
+   "jobs": [
+    {
+     "role": "compose",
+     "attempts": 3,
+     "calls": 10,
+     "status": "failed",
+     "result": {
+      "specificationValidationFeedback": "Invalid game specification: Game contract invalid: resolve game rules and blocking unknowns before coding",
+      "detail": "Invalid game specification: Game contract invalid: resolve game rules and blocking unknowns before coding"
+     }
+    }
+   ]
+  },
+  {
+   "status": "blocked",
+   "corrects": true,
+   "calls": 9,
+   "jobs": [
+    {
+     "role": "compose",
+     "attempts": 1,
+     "calls": 4
+    },
+    {
+     "role": "review",
+     "attempts": 1,
+     "calls": 3,
+     "result": {
+      "verdict": "revise"
+     }
+    },
+    {
+     "role": "revise",
+     "attempts": 1,
+     "calls": 1
+    },
+    {
+     "role": "review",
+     "attempts": 1,
+     "calls": 1,
+     "result": {
+      "verdict": "revise"
+     }
+    }
+   ]
+  },
+  {
+   "status": "blocked",
+   "corrects": true,
+   "calls": 6,
+   "jobs": [
+    {
+     "role": "compose",
+     "attempts": 3,
+     "calls": 6,
+     "status": "failed",
+     "result": {
+      "specificationValidationFeedback": "Invalid game specification: edit 2 (set game.rules.rules[id=r-local-rules]): nothing stands at this path",
+      "detail": "Invalid game specification: edit 2 (set game.rules.rules[id=r-local-rules]): nothing stands at this path"
+     }
+    }
+   ]
+  },
+  {
+   "status": "blocked",
+   "corrects": true,
+   "calls": 10,
+   "jobs": [
+    {
+     "role": "compose",
+     "attempts": 2,
+     "calls": 5
+    },
+    {
+     "role": "review",
+     "attempts": 1,
+     "calls": 2,
+     "result": {
+      "verdict": "revise"
+     }
+    },
+    {
+     "role": "revise",
+     "attempts": 3,
+     "calls": 3,
+     "status": "failed",
+     "result": {
+      "specificationValidationFeedback": "Invalid game specification: The definition of done is incomplete. Live check \"live-checkers-ending\": at most 60 steps in one check",
+      "detail": "Invalid game specification: The definition of done is incomplete. Live check \"live-checkers-ending\": at most 60 steps in one check"
+     }
+    }
+   ]
+  },
+  {
+   "status": "blocked",
+   "corrects": true,
+   "calls": 21,
+   "jobs": [
+    {
+     "role": "compose",
+     "attempts": 3,
+     "calls": 21,
+     "status": "failed",
+     "result": {
+      "specificationValidationFeedback": "Invalid game specification: The check of the simulation failed: check(specification) must return [{scenario,ok,problem}]",
+      "detail": "Invalid game specification: The check of the simulation failed: check(specification) must return [{scenario,ok,problem}]"
+     }
+    }
+   ]
+  },
+  {
+   "status": "completed",
+   "corrects": true,
+   "calls": 17,
+   "jobs": [
+    {
+     "role": "compose",
+     "attempts": 1,
+     "calls": 9
+    },
+    {
+     "role": "review",
+     "attempts": 1,
+     "calls": 3,
+     "result": {
+      "verdict": "revise"
+     }
+    },
+    {
+     "role": "revise",
+     "attempts": 1,
+     "calls": 4
+    },
+    {
+     "role": "review",
+     "attempts": 1,
+     "calls": 1,
+     "result": {
+      "verdict": "pass"
+     }
+    }
+   ]
+  }
+ ]
+}

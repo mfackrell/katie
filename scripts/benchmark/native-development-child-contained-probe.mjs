@@ -70,7 +70,7 @@ const db={rpc:async(name,args)=>{
 // request-shape and byte-bound admission checks that this probe must exercise.
 const upstream=async request=>{
  assert.equal(request.model,'gpt-5.3-codex');forwarded++;
- assert.equal(request.reasoning?.effort,worker?.effort,'The worker of a delivery plan reasons');
+ assert.equal(request.reasoning?.effort,worker?.effort[phase],'The worker of a delivery plan reasons');
  if(worker)assert.equal(request.max_output_tokens,worker.replyTokens);
  const count=(phaseRequests.get(phase)??0)+1;phaseRequests.set(phase,count);
  assert.ok(count<=2,'Unexpected SDK continuation or retry');

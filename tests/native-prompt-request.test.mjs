@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-import {NATIVE_PHASES,NATIVE_PROMPT_REQUEST_MAX,nativePromptRequest} from '../scripts/benchmark/shared-native-phase.mjs';
+import {NATIVE_PHASES,NATIVE_PROMPT_REQUEST_MAX,nativePromptRequest,nativePromptFindings} from '../scripts/benchmark/shared-native-phase.mjs';
 import {NATIVE_WORKER,NATIVE_COMMAND_OUTPUT_BYTES} from '../scripts/benchmark/shared-native-policy.mjs';
 import {nativeWorkerRequestView} from '../scripts/benchmark/native-worker-request.mjs';
 import {contractHash,projectMarker} from '../scripts/project-context.mjs';
@@ -16,8 +16,8 @@ const child=readFileSync('scripts/benchmark/native-development-child.mjs','utf8'
 function promptOf(phase,request,rounds='5',worker=null){
  const start=child.indexOf('const prompts='),end=child.indexOf('const {reviewMessage',start),composed=/\broot,prompt:(.+?),reviewImages,/.exec(child)?.[1];
  assert.ok(start>0&&end>start&&composed);
- const read=(path,encoding)=>{assert.deepEqual([path,encoding],['/trusted/AGENT_REQUEST.md','utf8']);return request;};
- return vm.runInNewContext(child.slice(start,end)+composed,{phase,baseline:'a'.repeat(40),process:{env:{KATIE_NATIVE_VISUAL_REVIEW:'0',KATIE_NATIVE_ROUND_CALLS:rounds}},readFileSync:read,nativePromptRequest,worker,NATIVE_COMMAND_OUTPUT_BYTES});
+ assert.match(child,/const request=readFileSync\('\/trusted\/AGENT_REQUEST\.md','utf8'\);/);
+ return vm.runInNewContext(child.slice(start,end)+composed,{phase,baseline:'a'.repeat(40),process:{env:{KATIE_NATIVE_VISUAL_REVIEW:'0',KATIE_NATIVE_ROUND_CALLS:rounds}},request,findings:'',nativePromptRequest,nativePromptFindings,worker,NATIVE_COMMAND_OUTPUT_BYTES});
 }
 const {game,contract,allowedPaths}=gameFixture();
 const context={version:1,projectId:'11111111-1111-4111-8111-111111111111',baseSha:'a'.repeat(40),baselineSha:'a'.repeat(40),allowedPaths,contractHash:contractHash(contract),contract,game,gameFinal:true};

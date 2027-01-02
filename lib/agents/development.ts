@@ -3,12 +3,12 @@ import type {LifecycleSnapshot,LifecycleOffer,LifecycleLive,DeliveryCapacity,Del
 import deliveryPolicy from '@/config/delivery-policy.json';
 import {LifecycleImpediment,DISPATCH_LOST_EVENT,databaseMessage,databaseCode,impedimentOf,offerImpediment,continuationImpediment,impedimentBacksOff,latestImpediment,impedimentText,movedPosition,endsWithDeployment,DISPATCH_FAILURE_EVENT,RUN_EVIDENCE_PENDING,RELEASE_UNQUALIFIED,recordLifecycleImpediment,recordDispatchRefusal,creditPause,recordCreditPause,failureSignature,repeatedFailures,standsStill,operationFile,recordDispatchFailure,recordConditionChange,holdProject,repeatedFailureHold,type DispatchFailure,type SavedPosition} from '@/lib/projects/delivery-impediments';
 import {announceLiveProposal,awaitsAnnouncement,type AnnouncementDb} from '@/lib/projects/proposal-announcement';
-import {deliveryUpkeepAction,firstRunCandidate,awaitsDispatchClaim,dispatchClaimedAt,claimedDispatchApproval,creditStop,sizedByAnotherPolicy} from '@/lib/projects/delivery-upkeep';
+import {deliveryUpkeepAction,firstRunCandidate,awaitsDispatchClaim,dispatchClaimedAt,claimedDispatchApproval,creditStop,spendingStop,sizedByAnotherPolicy} from '@/lib/projects/delivery-upkeep';
 import {awaitsDecision,commitOnStandingAuthorization,projectStandingAuthorization,standingAuthorization,type StandingChecks,type StandingDb,type StandingRebuild} from '@/lib/projects/standing-authorization';
 import {sealNativeProductionRuntime} from '../../scripts/benchmark/native-runtime-capsule.mjs';
 import {loadRecoveryDiagnostics,usableCompletedEvidence,validateRecoveryRecords,captureRecoveryEvidence,recordedRefs,unrecordedRunStart,artifactDigest,MAX_CHECKPOINT_REFS} from '../../scripts/benchmark/native-wip-recovery.mjs';
 import {checkpointEvidenceStore} from '../../scripts/benchmark/native-checkpoint-evidence.mjs';
-import {NATIVE_RUN_POLICY,NATIVE_STOP_KINDS,nativeStopContinuable,nativeCapacityFunctionAbsent} from '../../scripts/benchmark/native-run-policy.mjs';
+import {NATIVE_RUN_POLICY,NATIVE_STOP_KINDS,nativeStopContinuable,nativeCapacityFunctionAbsent,unsolvedProblem} from '../../scripts/benchmark/native-run-policy.mjs';
 import {lifecycleProposalFromSnapshot,deliveryProposalFromSnapshot} from '../../scripts/benchmark/lifecycle-owner-proposal.mjs';
 import {getDevelopmentProjectContext,acceptanceBinding,projectRpc,type Context} from '@/lib/projects/store';
 import {closeSupersededExceptions} from '@/lib/projects/exception-closure';
@@ -429,7 +429,8 @@ async function standsOnFailure(task:{id:string;external:unknown},approval:{id:st
  const succeeded=new Set(((known.data??[]) as {id:string;status:string}[]).filter(earlier=>['ready','merged','completed'].includes(earlier.status)).map(earlier=>earlier.id));
  const row=[failure,...before.flatMap(claim=>{const recorded=failures.get(String(claim.data.approvalId));return recorded?[recorded.data]:succeeded.has(String(claim.data.taskId))?[null]:[];})];
  const count=repeatedFailures(row);
- if(!standsStill(count))return false;
+ // A problem that two repairs did not solve has used its attempts within the run already.
+ if(!unsolvedProblem(failure.cause)&&!standsStill(count))return false;
  if((words.data??[]).some(word=>Date.parse(word.created_at)>Date.parse(latest!.created_at))){await recordConditionChange(projectId,failure,{by:'owner'});return false;}
  // While the releases cannot be compared nothing is known to have changed.
  const files=await changedOperationFiles(failure,release).catch(error=>{console.warn('[Delivery upkeep] Releases could not be compared',error instanceof Error?error.message:'Unknown failure');return [];});
@@ -764,8 +765,13 @@ export async function maintainDeliveryAuthorizations(){
   // An account that cannot pay refuses every run the same way: nothing is dispatched until it can, and then at once.
   if(credit!==null&&await creditStillMissing(task,authority.project_id,ended!,credit).catch(error=>{console.warn('[Delivery upkeep] Provider credit could not be checked',error instanceof Error?error.message:'Unknown failure');return true;}))continue;
   // The same failure under unchanged conditions is never dispatched again, whichever way the next run would come about.
-  const failed=ended===null||credit!==null?undefined:approvals.data?.find(approval=>approval.id===ended)??{...authority,id:ended,consumed_at:null};
+  const failed=ended===null||credit!==null||spendingStop(task.external)?undefined:approvals.data?.find(approval=>approval.id===ended)??{...authority,id:ended,consumed_at:null};
   if(failed&&await standsOnFailure(task,failed,process.env.VERCEL_GIT_COMMIT_SHA??null).catch(error=>{console.warn('[Delivery upkeep] The failure of a run could not be judged',error instanceof Error?error.message:'Unknown failure');return true;}))continue;
+  // No run starts for a project that has used its spending ceiling: it stands still with its saved work, and its owner is
+  // told once. An answer that did not come is no permission.
+  const ceiling=await db.rpc<object|null>('project_spending_hold',{p_project:authority.project_id});
+  if(ceiling.error)console.warn('[Delivery upkeep] The spending of a project could not be read',ceiling.error.message);
+  if(ceiling.error||ceiling.data)continue;
   summary.inspected++;
   let snapshotHash:string|null=null;
   try{

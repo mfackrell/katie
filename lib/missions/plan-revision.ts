@@ -4,12 +4,14 @@ import {readMission} from './store';
 import {piece} from './text-room';
 import {parseJSON,type Assignment,type Mission} from './types';
 
-// The plan of a covered project is revised until its independent review approves it. The project worker hands the ids of the
+// The plan of a covered project is corrected with the findings of its independent review. The project worker hands the ids of the
 // saved plan and its reviews to the next mission (selectPlanRevision); this module reads them, shows them to the writer and
 // keeps every request inside its limit.
 type Row=Record<string,unknown>;
 type Handover={savedSpecificationCheckpoint?:{status?:string;sourceMissionId?:string;sourceJobId?:string};
  specificationRecovery?:{priorReviews?:Row[];diagnostics?:Array<{detail?:string}>}}|null;
+/** What the owner asks for, without what the organization adds to the objective. */
+export const ownerAsks=(m:Pick<Mission,'objective'|'project_evidence'>)=>JSON.stringify([m.objective.split('\nDIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE')[0],(m.project_evidence as {ownerClarifications?:unknown}|null)?.ownerClarifications??null]);
 const contentHash=(text:unknown)=>{try{return digest(parseJSON(String(text)));}catch{return null;}};
 
 /** The reviews of the earlier versions, the text the next version starts from, and every text that a review refused. The ones that were
@@ -20,15 +22,14 @@ export async function planLineage(mission:Mission,current:Assignment[]){
  const sources=await Promise.all(ids.map(id=>readMission(id)));
  if(sources.some(s=>s.mission.project_id!==mission.project_id||s.mission.project_kind!=='specification'))throw Error('A saved plan does not belong to this project');
  const jobs=sources.flatMap(s=>s.jobs),source=checkpoint?.status==='revise'?jobs.find(j=>j.id===checkpoint.sourceJobId):undefined;
- // What the owner asks for, without what the organization adds to the objective.
- const asked=(m:Mission)=>JSON.stringify([m.objective.split('\nDIRECTOR STRATEGY AND ACCEPTED COMPONENT EVIDENCE')[0],(m.project_evidence as {ownerClarifications?:unknown}|null)?.ownerClarifications??null]);
- const sameWords=new Set([mission.id,...sources.filter(s=>asked(s.mission)===asked(mission)).map(s=>s.mission.id)]);
+ const sameWords=new Set([mission.id,...sources.filter(s=>ownerAsks(s.mission)===ownerAsks(mission)).map(s=>s.mission.id)]);
  const refused=new Set<string>(),stillRefused=new Set<string>();
  for(const review of [...jobs,...current].filter(j=>j.role==='review'&&j.status==='completed'&&j.result?.verdict!=='pass'))
   for(const writer of [...jobs,...current].filter(j=>j.mission_id===review.mission_id&&review.dependencies.includes(j.job_key)&&typeof j.result?.text==='string')){
    const hash=contentHash(writer.result!.text);if(hash)refused.add(hash);if(hash&&sameWords.has(review.mission_id))stillRefused.add(hash);
   }
- return {refused,stillRefused,previous:source?savedPlanText(source):null,simulationProgram:(source?.result?.simulation as {program?:string}|undefined)?.program,lastAttempt:handed?.specificationRecovery?.diagnostics?.[0]?.detail,
+ // corrects: this mission writes the next version of a saved one.
+ return {corrects:checkpoint?.status==='revise',refused,stillRefused,previous:source?savedPlanText(source):null,simulationProgram:(source?.result?.simulation as {program?:string}|undefined)?.program,lastAttempt:handed?.specificationRecovery?.diagnostics?.[0]?.detail,
   reviews:references.flatMap(r=>{
    const findings=specificationFindings(jobs.find(j=>j.id===r.sourceJobId&&j.role==='review'&&j.status==='completed')?.result??null);
    return findings?[{sourceJobId:r.sourceJobId,...findings} as Row]:[];

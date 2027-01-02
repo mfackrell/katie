@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {unsolvedProblem,unsolvedStopDetail,SPENDING_STOP} from '../scripts/benchmark/native-run-policy.mjs';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
@@ -41,8 +42,8 @@ const needsOwner={state:'none',stale:false,capacity:null,snapshotHash:'h'.repeat
 // position a stopped task goes on from (by task id; an Error is a failed read). refused: the error a
 // continuation meets; goingOn: the tasks that went on in the meantime.
 // plans: the plan the newest approval of a task holds (by task id).
-function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,ended=[],runs={},limits=policy,now=NOW,live={},plans={},claims={},saved={},refused=null,goingOn=[],impediment={},qualified=null,release='c'.repeat(40),unpaid={},failures=[],words=[],changed=[],others={}}){
- const seen={failures:[],changes:[],held:[],compared:[],savedReads:[],statuses:null,live:[],proposed:[],continued:[],coverageAsked:0,lostChecks:[],runLooks:[],grantReads:[],impediments:[],named:[],claimReads:[],credit:[],committed:[],releaseAsked:0};
+function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,ended=[],runs={},limits=policy,now=NOW,live={},plans={},claims={},saved={},refused=null,goingOn=[],impediment={},qualified=null,release='c'.repeat(40),unpaid={},failures=[],words=[],changed=[],others={},spending=null}){
+ const seen={failures:[],changes:[],held:[],compared:[],savedReads:[],statuses:null,live:[],proposed:[],continued:[],coverageAsked:0,lostChecks:[],runLooks:[],grantReads:[],impediments:[],named:[],claimReads:[],credit:[],spending:[],committed:[],releaseAsked:0};
  const answer=(table,calls)=>{
   const where=(kind,column)=>calls.find(call=>call[0]===kind&&call[1]===column)?.[2];
   if(table==='work_projects')return {data:[{id:'project',active_mission_id:'mission'}],error:null};
@@ -78,6 +79,7 @@ function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,ended=[],ru
    returns:async()=>shaped(answer(table,calls),calls),maybeSingle:async()=>{const rows=shaped(answer(table,calls),calls);return {data:rows.data[0]??null,error:null};}};return q;},
   rpc:async(name,args)=>{
    if(name==='developer_delivery_capacity')return {data:{plan:plans[args.p_task]??null},error:null};
+   if(name==='project_spending_hold'){seen.spending.push(args.p_project);if(spending instanceof Error)return {data:null,error:{message:spending.message}};return {data:spending,error:null};}
    assert.equal(name,'benchmark_lifecycle_live');seen.live.push(args.p_task);return {data:live[args.p_task]??needsOwner,error:null};}};
  const context={Date:clock(now),process:{env:{KATIE_NATIVE_BENCHMARK_DISPATCH:'enabled',VERCEL_ENV:'production',VERCEL_GIT_COMMIT_SHA:release}},console:{warn(){},error(){},info(){}},
   getSupabaseAdminClient:()=>db,deliveryPolicy:{upkeep:limits},...upkeepHelpers,
@@ -88,7 +90,7 @@ function pass({tasks,approvals,coverage=true,ungranted=[],lost=false,ended=[],ru
   RUN_EVIDENCE_PENDING:impediments.RUN_EVIDENCE_PENDING,grantedRuns:async id=>{if(runs[id] instanceof Error)throw runs[id];return runs[id]??null;},
   endsWithDeployment:impediments.endsWithDeployment,qualifiedOrdinaryDevelopmentRelease:async()=>{seen.releaseAsked++;if(qualified instanceof Error)throw qualified;return qualified;},
   continueDelivery:async input=>{seen.continued.push(input.taskId);if(refused)throw refused;return {state:'continued'};},goesOn:async id=>goingOn.includes(id),
-  movedPosition:impediments.movedPosition,DISPATCH_FAILURE_EVENT:impediments.DISPATCH_FAILURE_EVENT,failureSignature:impediments.failureSignature,repeatedFailures:impediments.repeatedFailures,standsStill:impediments.standsStill,repeatedFailureHold:impediments.repeatedFailureHold,
+  movedPosition:impediments.movedPosition,DISPATCH_FAILURE_EVENT:impediments.DISPATCH_FAILURE_EVENT,failureSignature:impediments.failureSignature,repeatedFailures:impediments.repeatedFailures,standsStill:impediments.standsStill,unsolvedProblem,repeatedFailureHold:impediments.repeatedFailureHold,
   recordDispatchFailure:async(project,failure)=>{seen.failures.push({...failure});},recordConditionChange:async(project,failure,change)=>{seen.changes.push([failure.approvalId,{...change}]);},
   holdProject:async input=>{seen.held.push({...input});},changedOperationFiles:async(failure,to)=>{seen.compared.push([failure.releaseSha,to]);if(changed instanceof Error)throw changed;return changed;},stoppedPosition:async task=>{seen.savedReads.push(task);if(saved[task] instanceof Error)throw saved[task];return saved[task]??null;},
   prepareLifecycleOwnerProposal:async id=>{seen.proposed.push(id);return {state:'none',reasons:[]};},
@@ -428,6 +430,25 @@ test('a corrected cause or the owner\'s word buys exactly one further attempt',a
  assert.deepEqual([(await judged({claims,failures,words:[word(1)]})).went,(await judged({claims,failures,words:[word(40)]})).went],[1,0],'only a word after the latest failure');
 });
 
+test('a problem that two repairs did not solve stops the project at once, and only another check or the owner allows one more',async()=>{
+ const claims={t:[claimOf('a1',5)]},release='d'.repeat(40);
+ const run=(defect,more={})=>judged({tasks:[stopped('t','a1',{detail:'NATIVE_REPAIR_NO_PROGRESS: '+unsolvedStopDetail(defect,'#model cannot be seen or used'),phase:'repair',stop:'no_progress'})],
+  approvals:[approval('a1','t',{consumed_at:past,...candidate()})],claims,...more});
+ const application=await run('application');
+ assert.deepEqual([application.went,application.held.length],[0,1]);
+ assert.match(application.held[0].blocker,/^Two repairs did not solve the same problem: #model cannot be seen or used/);assert.match(application.held[0].next,/exactly one new attempt.*continue/);
+ const check=await run('verification');
+ assert.match(check.held[0].blocker,/automatic check looks wrong, not the project/);assert.match(check.held[0].next,/it was not changed and nothing was accepted/);
+ // The saved work of the failed run is no progress that would allow another one.
+ assert.equal((await run('application',{saved:{t:candidate('repair','a')}})).went,0);
+ assert.equal((await run('application',{release,changed:['scripts/project-perception.mjs']})).went,1);
+ const {operationFile}=impediments,failure={kind:'no_progress',phase:'repair',cause:unsolvedStopDetail('application','x')};
+ assert.ok(operationFile(failure,'scripts/project-perception.mjs'));
+ for(const path of ['scripts/benchmark/native-development-host.mjs','config/delivery-policy.json','lib/projects/worker.ts'])assert.ok(!operationFile(failure,path),path);
+ const word=minutes=>({data:{},created_at:new Date(NOW-minutes*MINUTE).toISOString()});
+ assert.equal((await run('application',{failures:[failureOf('a1',4,{detail:unsolvedStopDetail('application','x'),phase:'repair',kind:'no_progress'})],words:[word(1)]})).went,1);
+});
+
 test('failures that say something else each time still end after three runs that changed nothing',async()=>{
  const claims={t:[claimOf('a2',5),claimOf('a1',60),claimOf('a0',90)]},say=detail=>({detail,phase:'repair',kind:'no_progress'});
  const run=failures=>judged({tasks:[stopped('t','a2',{detail:'third words',phase:'repair',stop:'no_progress'})],claims,failures});
@@ -534,6 +555,15 @@ test('an impediment is recorded with the hand-over to the manager exactly when t
   assert.match(holds[0].p_detail,/^Stopped: .*release_unqualified.*Last progress: .*Next: Production has to run the newest version of main/s);
   assert.deepEqual(reached.map(row=>[row.status,row['id='],row['status='],row['impediment->>heldFailure=']]),[['running','project','blocked','true'],['running','project','blocked','true']],'a held project is at work again exactly when its manager decides');
  }finally{Date.now=real;}
+});
+
+test('no run is planned or dispatched for a project at its spending ceiling, and a run that the ceiling stopped is no failure',async()=>{
+ const stopped=detail=>({id:'t',status:'blocked',repository_full_name:'owner/repo',external:{developerApprovalId:'a',developerDispatchSince:old,attempted:true,receipt:{outcome:'BLOCKED',run_id:5,stop:'infrastructure',continuable:true,stopDetail:{kind:'infrastructure',phase:'repair',detail}}}});
+ const continuable={...needsOwner,continuation:{eligible:true,reason:'infrastructure'}};
+ for(const [spending,goesOn] of [[{ceiling:5000000,spent:4900000,reserved:0},false],[Error('no answer'),false],[null,true]]){
+  const h=pass({tasks:[stopped(SPENDING_STOP)],approvals:[approval('a','t')],live:{t:continuable},claims:{t:null},spending});await h.summary;
+  assert.deepEqual([h.seen.spending,h.seen.claimReads,h.seen.held,h.seen.continued],[['project'],[],[],goesOn?['t']:[]]);
+ }
 });
 
 test('a task whose run the account could not pay for waits for the account, and then goes on without another wait',async()=>{

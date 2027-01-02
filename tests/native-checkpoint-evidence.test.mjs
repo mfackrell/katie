@@ -238,7 +238,7 @@ test('what a record must prove depends on the authority it names, for its storag
   const f=fixture(),store=memoryStore(),d=JSON.parse(f.state.text);
   Object.assign(d.wipCheckpoint,{authorityKind,phase:'repair',reviewFindings:'',lastCompleted:{checkpointSha:completed,phase:'review',modelCall:{sequence:2},
    verification:{head:completed,passed:false,detailDigest:createHash('sha256').update(JSON.stringify(detail)).digest('hex')},
-   adaptiveRepair:{version:2,nextAction:'repair',candidateHead:completed,iteration:1,stagnant:1,seen:[],pendingRepair:null}}});
+   adaptiveRepair:{version:2,nextAction:'repair',candidateHead:completed,iteration:1,pendingRepair:null}}});
   d.lifecycleEvidence={verification:{head:completed,passed:false,detail}};f.state.text=JSON.stringify(d);
   await f.load(store);assert.equal(store.rows.length,status==='stored'?1:0,String(authorityKind));
   const upkeep=memoryStore();

@@ -35,7 +35,7 @@ import {retainedSpecificationRepairRequest,specificationPhaseRule,FINAL_DELIVERA
 import {withRepositoryReading} from './specification-reading';
 import {requestWithReading,type RepositoryReading} from './source-selection';
 import {piece} from './text-room';
-import {initialResearchReviewRequest,staticResearchReviewEvidence,WORKER_BASE,RESEARCH_PHASE_RULE,REVIEW_TIMING} from './initial-review-request';
+import {initialResearchReviewRequest,staticResearchReviewEvidence,SAME_REPORT,WORKER_BASE,RESEARCH_PHASE_RULE,REVIEW_TIMING} from './initial-review-request';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat,GAME_REVIEW_REPRESENTATION} from './initial-specification-review-request';
 import {specificationFollowupStage} from './specification-followup-request';
 import {recoverSavedResearchCompose} from './saved-compose-recovery';
@@ -55,6 +55,12 @@ const BASE=WORKER_BASE;
 const simulationInput=(text:unknown)=>{try{return parseJSON(String(text));}catch{return undefined;}};
 // The excerpts, the record around them and the CI history of an ordered repository review, beside its order.
 const INSPECTION_ROOM=30000;
+const RESEARCH_REPORT='report';
+/** Who writes the one report of a research phase, and who reviews it. Null: the team has no researcher, or nobody else to review. */
+const singleReport=(team:Claim['mission']['team'])=>{
+ const pairs=team.filter(a=>a.config.research).flatMap(a=>team.filter(b=>b.id!==a.id).map(b=>({researcher:a.id,reviewer:b.id,developers:Number(Boolean(b.config.development))*2+Number(Boolean(a.config.development))})));
+ return pairs.sort((a,b)=>a.developers-b.developers)[0]??null;
+};
 type Child={key:string;role:string;agent_id:string;instruction:string;dependencies:string[];payload?:Record<string,unknown>};
 export async function executeClaim(claim:Claim,model=missionModel){
  const {mission,job}=claim;
@@ -113,7 +119,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
    (mission.project_kind==='assessment'&&Boolean((requestEvidence as {gameRules?:unknown}|null)?.gameRules)));
  const completed=saved.jobs.filter(j=>j.status==='completed');
  const gamePlan=mission.project_kind==='specification'&&(mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game';
- // A covered project's plan is revised until its review approves it: its missions know every earlier version and review.
+ // A covered project's plan is corrected from its saved versions: its missions know every earlier version and review.
  const lineage=isPlanRevision(mission)?await planLineage(mission,saved.jobs):null;
  const specificationV2=mission.project_kind==='specification'&&(mission.project_evidence as {specificationBudget?:{version?:number};projectProfile?:string}|null)?.specificationBudget?.version===2&&(mission.project_evidence as {projectProfile?:string})?.projectProfile==='game';
  // Every draft of a plan, new or saved, is read, measured and committed in one way.
@@ -262,6 +268,12 @@ export async function executeClaim(claim:Claim,model=missionModel){
     escapedLineBreaks:savedResearchDraft.escapedLineBreaks,independentReviewRequired:true}});
   return;
  }
+ // A report of one researcher is the deliverable as it is. Only one that exceeds its word limit is shortened by a model.
+ const report=job.role==='compose'&&job.payload?.composedFrom?completed.find(j=>j.job_key===job.payload.composedFrom)?.result:null;
+ if(typeof report?.text==='string'&&report.text.trim()&&!job.result?.rejectedDeliverable){
+  const measured=measureDeliverable(mission.objective,report.text);
+  if(measured.wordLimit===null||measured.wordCount<=measured.wordLimit){await commit({...report,composedFrom:job.payload.composedFrom});return;}
+ }
  if(targetedPatch&&job.result?.incompleteReason==='max_output_tokens'&&typeof job.result?.partialText==='string'){
   const base=completed.find(j=>j.job_key==='compose')?.result?.text;
   if(typeof base==='string'&&!mission.project_id){
@@ -341,6 +353,15 @@ export async function executeClaim(claim:Claim,model=missionModel){
    await commit({phase:mission.project_kind,detail:specification?'Use the saved reviewed research to compose and independently review the project specification.':'Assess the entire original outcome against the supplied integrated implementation evidence.'},[
     {key:'compose',role:'compose',agent_id:composer,instruction:specification?'Produce the complete project specification JSON requested in the authoritative objective. Preserve every original requirement, requested cumulative milestone and final acceptance check. Do not implement the application or substitute a repository-access blocker report.':'Assess the ENTIRE original user outcome against every approved requirement and the supplied integrated source, immutable commits, independent tests/reviews and actual deployed-browser evidence. Missing material evidence must remain blocked. Deliver only a supported result with its preview and actual limitations; do not replace verification with a new coding task.',dependencies:[]},
     {key:'review',role:'review',agent_id:reviewer,instruction:specification?'Independently verify the specification against the original requirements and reviewed research. This phase delivers a specification, not implemented code or a deployed application. Challenge missing requirements and unsupported assumptions.':'Independently verify the ENTIRE original outcome against all approved requirements and actual integrated evidence. Reject partial milestones, missing requirements, unsupported source/code claims and absent same-head deployed-browser proof.',dependencies:['compose']},
+   ]);return;
+  }
+  const report=mission.project_id&&mission.project_kind==='research'&&await rpc<boolean>('project_usage_metered',{p_project:mission.project_id}).catch(()=>false)===true?singleReport(mission.team):null;
+  if(report){
+   // The phase has one report to write, so there is nothing to divide, and the report needs no second writer.
+   await commit({phase:mission.project_kind,detail:'One researcher writes the report, and another worker reviews it independently.'},[
+    {key:RESEARCH_REPORT,role:'work',agent_id:report.researcher,instruction:'Research everything the objective asks for and write its complete report within its word limit, with the sources of every finding. Name what stays ambiguous or cannot be confirmed. The report is the whole result of this phase and goes to its independent review as you write it.',dependencies:[],payload:{capability:'research'}},
+    {key:'compose',role:'compose',agent_id:report.researcher,instruction:'Deliver the complete research report within its word limit.',dependencies:[RESEARCH_REPORT],payload:{composedFrom:RESEARCH_REPORT}},
+    {key:'review',role:'review',agent_id:report.reviewer,instruction:'Independently verify the requested outcome and supporting work. Challenge unsupported conclusions, incorrect calculations, missing material requirements and false action claims.',dependencies:['compose']},
    ]);return;
   }
   const response=await model(claim,frame+'\nPlan the work, not the answer. Return JSON only: {"assignments":[{"key":"short_key","agentId":"saved UUID","instruction":"specific task and acceptance criteria","capability":"analysis|research|writing|development|repository_review","dependencies":[]}],"deliverable":"what the final result must contain"}. Choose one to three substantive assignments when the team and objective warrant them. Capability boundaries: analysis and writing have only supplied context and the deterministic calculator; they cannot read repositories, execute commands, inspect files, invoke CI, or retrieve GitHub evidence. Research has native public web search only. Repository_review can read a pinned snapshot of the connected repository and existing same-commit CI statuses without writes, command execution or a coding approval. Use repository_review for read-only audits; assign at most two independent source inspections with complementary scopes so composition, substantive revision and both independent reviews fit the original call ceiling. Development can edit files, run checks and create a draft PR through the existing approval-gated GitHub workflow; never choose development for an explicitly read-only objective. Supplied projectEvidence may contain actual scoped workflow traces; analysis can assess those records without claiming access to other logs. For a coding-only objective, create exactly one development assignment; keep repository inspection and focused checks inside that assignment, never invent a preliminary analysis worker that needs repository tools. Every key must be unique, start with a lowercase ASCII letter, and contain only lowercase letters, digits and underscores, at most 25 characters total. Never use the reserved keys plan, compose, review, revision or review_again. Dependencies refer only to earlier keys. Prefer three independent useful assignments when the objective supports parallel work; a small coding-only task needs just one development assignment. Research requires research permission; software repository changes require development permission and connected repository. Final composition and independent review are added by the server. Do not invent assumptions that would materially change the decision; identify missing information as a blocker.',JSON.stringify({objective:mission.objective,team:mission.team.map(a=>({id:a.id,config:a.config})),connectedRepository:Boolean(mission.repository_id),projectEvidence:mission.project_evidence}));
@@ -451,7 +472,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
   const reviewRequest={objective:mission.objective,projectEvidence:evidenceWith(reviewEvidence,undefined),
     candidate:{key:target.job_key,result:candidateEvidence(target.result)},
     measuredLength:measured,
-    evidence:completed.filter(x=>x.role==='work'||x.role==='development').map(x=>({key:x.job_key,result:candidateEvidence(x.result)})),
+    evidence:completed.filter(x=>x.role==='work'||x.role==='development').map(x=>({key:x.job_key,result:x.job_key===target.result!.composedFrom?SAME_REPORT:candidateEvidence(x.result)})),
     fullSourceChecks:sourceGroups.length?job.result?.sourceChecks:undefined,
     priorFindings:lineage?priorReviews.map(({checks,...rest})=>({...rest,priorCheckCount:Array.isArray(checks)?checks.length:0,failedChecks:gameFailedChecks(checks,rest.findings)})):sourceGroups.length?priorReviews.map(({checks,...rest})=>({...rest,priorCheckCount:Array.isArray(checks)?checks.length:0})):gameReview?priorReviews.map(({checks,...rest})=>({...rest,priorCheckCount:Array.isArray(checks)?checks.length:0,failedChecks:Array.isArray(checks)?checks.filter((c:Record<string,unknown>)=>c.passed!==true&&(rest.recovered||PROJECT_ACCEPTANCE_IDS.includes(String(c.id)))):[]})):priorReviews.map(({checks,...rest})=>({...rest,priorCheckCount:Array.isArray(checks)?checks.length:0,failedChecks:Array.isArray(checks)?checks.filter((c:Record<string,unknown>)=>c.passed!==true):[]}))};
   const reviewFrame=frame+'\n'+(projectReview?PROJECT_REVIEW_INSTRUCTION:REVIEW_INSTRUCTION)+(gameReview?GAME_REVIEW_REPRESENTATION:'')+
@@ -494,6 +515,11 @@ export async function executeClaim(claim:Claim,model=missionModel){
   const review={...(sourceGroups.length?{sourceChecks:job.result?.sourceChecks}:{}),verdict:evaluated.clarification?.essential?'blocked':tooLong||sourceFailures.length?'changes_requested':evaluated.verdict==='approve'?'pass':'changes_requested',findings:[...materialFindings,...sourceFailures,...(lengthFinding?[lengthFinding]:[])],summary:[...materialFindings,...sourceFailures,lengthFinding].filter(Boolean).join('\n'),checks:evaluated.checks,optionalSuggestions:evaluated.optionalSuggestions??null,clarification:evaluated.clarification??null,wordCount,wordLimit};
   if(review.verdict==='pass'){const final=String(target.result.text??target.result.output??'');await commit({...review,blindCriteria:blind.text,model:checked.model,detail:'Independent review approved the completed deliverable.'},[],'completed','completed',final);return;}
   if(review.verdict==='blocked'||job.job_key==='review_again'){await commit({...review,blindCriteria:blind.text,detail:review.clarification?.essential?review.clarification.question:'Independent review did not approve the result. Inspect findings and partial work.'},[],'completed','blocked');return;}
+  // Two corrections that do not settle a plan stop it (project_org_revise_plan). A version that corrects an earlier one may be the last.
+  if(lineage?.corrects){
+   const corrections=await rpc<{failed:number;allowed:number}>('project_org_plan_corrections',{p_project:mission.project_id});
+   if(corrections.failed+1>=corrections.allowed){await commit({...review,blindCriteria:blind.text,detail:'Independent review did not approve the last correction of the plan. Its findings are saved.'},[],'completed','blocked');return;}
+  }
   const composer=saved.jobs.find(x=>x.job_key==='compose')!;
   const revision={key:'revision',role:'revise',agent_id:composer.agent_id,instruction:'Resolve these substantive independent findings: '+review.findings.join('\n'),dependencies:['review']};
   // A saved instruction holds 5,000 characters. The request of a revision carries the complete findings in any case.
@@ -660,8 +686,11 @@ export async function runMissionBatch(model=missionModel,progressed?:()=>Promise
    // The reading of the repository is saved before the text is written, so the next attempt has the whole time for the text.
    const readingTookTheTime=/execution time window exhausted/i.test(detail)&&['compose','revise'].includes(claim.job.role)&&Boolean((claim.mission.project_evidence as {repositoryReading?:unknown}|null)?.repositoryReading);
    const retry=!checkpointFailed&&!unresolvedProvider&&(reconcileAcceptedDevelopment||(invalidSpecification&&claim.job.attempts<3)||(claim.job.attempts<(claim.job.result?.startCapacity?3:2)&&(recoverableEdits||invalidContract||truncatedGameSpecification||transientProvider||transientTransport||readingTookTheTime)));
+   // The spending ceiling of the project refused the call. The assignment waits with its work, and the project stands still
+   // until its owner raises the ceiling (project_spending_hold).
+   const ceiling=claim.mission.project_id?/PROJECT_SPENDING_CEILING needed=(\d+)/.exec(detail):null;
    // Nothing is decided while the size of a saved draft is unknown. The assignment waits without using an attempt.
-   const status=acceptedRun||partial.startCapacityUnavailable===true?'waiting_external':retry?'queued':'failed';
+   const status=acceptedRun||ceiling||partial.startCapacityUnavailable===true?'waiting_external':retry?'queued':'failed';
    // Findings and numbers belong to the draft they were made for. Another draft does not inherit them, and a draft that waits keeps all of its record.
    const sameDraft=partial.rejectedSpecification===undefined||partial.rejectedSpecification===claim.job.result?.rejectedSpecification;
    // The answer itself was wrong, not the way to it: its correction starts at once. Everything else is tried again after a while.
@@ -669,9 +698,12 @@ export async function runMissionBatch(model=missionModel,progressed?:()=>Promise
    const saved:Record<string,unknown>={...(correction?{correctAtOnce:true}:{}),...(sameDraft&&claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?Object.fromEntries(Object.entries(claim.job.result??{}).filter(([key])=>status==='waiting_external'||['rejectedSpecification','specificationValidationFeedback','specificationCharacters','startCapacity','simulation'].includes(key))):{}),...(claim.job.role==='review'&&claim.job.result?.sourceChecks?{sourceChecks:claim.job.result.sourceChecks}:{}),...(claim.job.result?.savedCompositionReturned===true?{savedCompositionReturned:true}:{}),...partial,...(checkpointFailed?{checkpointFailed:true,specificationCheckpointError:specificationCheckpointError??'Provider response archival failed before settlement'}:{})};
    // The last saved draft lacks only room. The stop names that first, with its numbers, and another cause after them. The
    // next version of a covered project's plan starts from that draft, whichever of the two ended this attempt.
+   if(invalidSpecification)saved.refusedForms=Number(claim.job.result?.refusedForms??0)+1;
+   else if(claim.job.result?.refusedForms)saved.refusedForms=claim.job.result.refusedForms;
    const capacity=status==='failed'?saved.startCapacity as StartCapacity|undefined:undefined,stopped=capacity!==undefined&&!capacity.fits;
    const stopDetail=stopped?piece(startCapacityDetail(capacity)+(partial.startCapacity===undefined?' Last attempt: '+detail:''),0,600):detail;
    await rpc('commit_mission_work',{p_id:claim.job.id,p_lease:claim.job.lease,p_result:{...saved,detail:stopDetail,diagnostic},p_children:[],p_status:status,p_mission_status:status==='failed'?'blocked':null,p_final:null});
+   if(ceiling)await rpc('project_spending_hold',{p_project:claim.mission.project_id,p_needed:Number(ceiling[1])});
    return {jobId:claim.job.id,status:status==='queued'?'retrying':status==='failed'?'blocked':'waiting'};}
  }
  // The pass ends when every step has ended, also when the failure of one of them could not be saved.

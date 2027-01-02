@@ -11,8 +11,8 @@ const assessment=object({
  taskContract:object({deliverable:string,requirements:{type:'array',items:object({id:string,requirement:string,sourceId:string,status:{type:'string',enum:['active','superseded']},supersededBy:nullable(citation)})},conflicts:{type:'array',items:object({sourceIds:strings,resolution:string})}}),
 });
 const comparison=object({verdict:{type:'string',enum:['approve','revise']},findings:string,optionalSuggestions:string,checks:{type:'array',items:object({id:string,passed:{type:'boolean'},evidence:string})},clarification:nullable(object({question:string,missingFact:string,essential:{type:'boolean'}}))});
-// Which files of a repository are read, and the words their excerpts are shown around.
-const source_selection=object({paths:strings,find:strings});
+// Which files of a repository are read, the words their excerpts are shown around, and whether that is all that matters.
+const source_selection=object({paths:strings,find:strings,complete:{type:'boolean'}});
 const source=object({verdict:{type:'string',enum:['pass','changes_requested','blocked']},findings:strings,summary:string});
 export type ReviewFormat='assessment'|'comparison'|'source'|'source_selection';
 export function missionReviewFormat(phase:ReviewFormat){return{type:'json_schema' as const,name:'mission_review_'+phase,strict:true,schema:{assessment,comparison,source,source_selection}[phase]};}

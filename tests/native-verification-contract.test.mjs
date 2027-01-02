@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {boundVerificationResult,verificationRepairText,verificationStopSummary,verificationFailureIdentity,verificationFacts} from '../scripts/benchmark/native-verification-summary.mjs';
+import {boundVerificationResult,verificationRepairText,verificationStopSummary,candidateCauses,verificationFacts} from '../scripts/benchmark/native-verification-summary.mjs';
 import {NATIVE_RUN_POLICY} from '../scripts/benchmark/native-run-policy.mjs';
 import {sanitizeEvidence} from '../scripts/benchmark/native-execution-evidence.mjs';
 
@@ -38,9 +38,10 @@ test('why a stage failed or was skipped reaches the repair worker, the stop summ
  assert.doesNotMatch(repair,/gave no detail/);
  assert.deepEqual(verificationFacts(structured),{failedStages:['game-model','typecheck'],failures:2});
  assert.equal(verificationStopSummary(verification).failedStages.length,2);
- // A different failure is a different identity: no-progress detection can tell them apart.
+ // A different failure is a different cause, so the repairs of one do not count for the other.
  const other=boundVerificationResult(produced([['game-model','failed',modelDetail],['typecheck','failed',typeDetail.replace('absent-package','other-package')]]));
- assert.notEqual(verificationFailureIdentity(verification),verificationFailureIdentity({head,passed:false,structured:other}));
+ const ids=value=>candidateCauses({head,passed:false,structured:value}).map(cause=>cause.id);
+ assert.equal(ids(structured)[0],ids(other)[0]);assert.notEqual(ids(structured)[1],ids(other)[1]);
 });
 
 test('a stage detail of the verifier\'s full length is kept whole; a stage without any description says so',()=>{

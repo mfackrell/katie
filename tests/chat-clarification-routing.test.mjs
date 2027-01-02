@@ -718,7 +718,7 @@ test('project chat asks explicit clarification for semantic unclear new-start re
       projectRpcCalls++;
       throw new Error('projectRpc should not run for clarification-only ambiguity');
     },
-    projectControl: () => null,
+    projectControl: () => null, spendingLimitRequest: () => null,
     startProjectIntent: () => false,
     followupProjectIntent: () => false,
     projectModificationIntent: () => false,
@@ -765,7 +765,7 @@ test('project chat reports durable uncertainty when create confirmation is unava
       createCalls.push({ name, payload });
       return null;
     },
-    projectControl: () => null,
+    projectControl: () => null, spendingLimitRequest: () => null,
     startProjectIntent: () => false,
     followupProjectIntent: () => false,
     projectModificationIntent: () => false,
@@ -829,7 +829,7 @@ test('project relay honors semantic software-build gating for owner and blocks g
       startProjectIntent: () => false,
       followupProjectIntent: () => false,
       isProjectStopIntent: () => false,
-      isProjectResumeIntent: () => false,
+      isProjectResumeIntent: () => false, spendingLimitRequest: () => null,
       savedDeveloperCommand: false,
       boundDeveloperModification: false,
       pdfProgress: { projectClarification: clarification },

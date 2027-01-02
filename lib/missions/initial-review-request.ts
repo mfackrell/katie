@@ -14,6 +14,8 @@ export const WORKER_BASE='You are a worker coordinated by Katie. Complete the as
 export const RESEARCH_PHASE_RULE='\nSERVER-ASSIGNED PROJECT PHASE: research. Complete only the requested source-supported research. The original build goal is requirements context, not a request to implement or deliver the application in this research mission.';
 export const REVIEW_TIMING='\nREVIEW TIMING: You are performing the current independent review. A prior blocked review or a draft-stage pending-review label is not evidence that this current review is missing; determine approval from the full candidate, actual sources and acceptance checks. Do not require your own successful verdict to exist before you can issue it. Never accept a false claim that earlier review passed.\nMEASURED LENGTH: The supplied measuredLength is computed by code from the entire candidate. Use it for length compliance; never estimate a conflicting count. Distinguish true acceptance failures from formatting preferences.';
 
+/** Stands for the report of the one researcher, which is the candidate itself: it is not sent twice. */
+export const SAME_REPORT='The candidate is this complete report, unchanged, with its cited sources.';
 export function staticResearchReviewEvidence(objective:string){
  return !objective.includes(EXECUTIVE_SOURCE_MARKER)
   &&!(/\baudit\b/i.test(objective)&&/\b(?:workflow|operational|assignment histor|execution record)/i.test(objective));
@@ -41,7 +43,7 @@ export function initialResearchReviewRequest(claim:Claim,jobs:Assignment[]){
  const payload={objective:mission.objective,projectEvidence:researchRecoveryEvidence(mission.project_evidence,false),
   candidate:{key:target.job_key,result:substantive(target.result)},
   measuredLength:measureDeliverable(mission.objective,String(target.result.text??target.result.output??'')),
-  evidence:completed.filter(j=>j.role==='work'||j.role==='development').map(j=>({key:j.job_key,result:substantive(j.result)})),
+  evidence:completed.filter(j=>j.role==='work'||j.role==='development').map(j=>({key:j.job_key,result:j.job_key===target.result!.composedFrom?SAME_REPORT:substantive(j.result)})),
   priorFindings:[]};
  const instruction=WORKER_BASE+RESEARCH_PHASE_RULE+'\n'+PROJECT_REVIEW_INSTRUCTION+REVIEW_TIMING;
  const input='Independent assessment:\n'+JSON.stringify(assessment)+'\nRequired acceptance IDs:\n'+JSON.stringify(PROJECT_ACCEPTANCE_IDS)

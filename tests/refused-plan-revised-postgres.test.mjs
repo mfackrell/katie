@@ -12,12 +12,10 @@ import {modules} from './helpers/load-project-modules.mjs';
 const dir = new URL('../supabase/migrations/', import.meta.url);
 const read = file => readFileSync(new URL(file, dir), 'utf8');
 const creating = name => readdirSync(dir).filter(file => file.endsWith('.sql')).sort().filter(file => read(file).includes(`create or replace function public.${name}(`)).at(-1);
-const sql = read(creating('project_org_revise_plan')), usage = read(creating('project_usage_metered')), pauses = read(creating('project_org_management_resting'));
+const ends = read(creating('project_org_revise_plan')), sql = read('20261222100260_refused_plan_revised.sql'), usage = read(creating('project_usage_metered')), pauses = read(creating('project_org_management_resting'));
 const orderRules = readdirSync(dir).filter(file => file.endsWith('.sql')).sort().map(read).filter(text => /create or replace function public\.(project_ordered_work_material|project_org_next_order)\(/.test(text));
 // What of a replaced plan still waited is stopped (a later migration of the same scheduler).
 const replaced = readdirSync(dir).filter(file => file.endsWith('.sql')).sort().map(read).filter(text => text.includes('that another one has replaced is over')).at(-1);
-// What the pause between two versions counts (a later migration of the function that makes it).
-const spacing = readdirSync(dir).filter(file => file.endsWith('_plan_pause_counts_repetitions.sql')).map(read).at(-1);
 // The owner's answer continues the plan (a later migration of the owner's controls).
 const answered = readdirSync(dir).filter(file => file.endsWith('_owner_answer_continues_the_plan.sql')).map(read).at(-1);
 const ledger = readFileSync(new URL('./fixtures/usage-never-stops-release.sql', import.meta.url), 'utf8');
@@ -39,7 +37,7 @@ after(async () => { await release?.stop(); });
 // A synthetic project in its plan phase: the research is reviewed, no scope is approved.
 async function scenario({covered = true, shape = 'direct', changed = true, version = 1} = {}) {
   const db = await release.fresh();
-  for (const file of [ledger, usage, pauses, ASSESSMENT, ...orderRules, ...(changed ? [sql, replaced, spacing] : [])]) await db.query(file);
+  for (const file of [ledger, usage, pauses, ASSESSMENT, ...orderRules, ...(changed ? [sql, replaced, ends] : [])]) await db.query(file);
   const ids = await seed(db, {shape, covered, state: null});
   for (const table of ['project_runs', 'project_work_packages', 'project_organization_decisions']) await stored(db, `delete from public.${table} where project_id=$1`, [ids.project]);
   await stored(db, `update public.work_projects set phase='specification',spec=null,approval_hash=null,approved_hash=null,baseline_sha=null,verified_sha=null,
@@ -64,9 +62,9 @@ async function ended(db, ids, {kind = 'specification', status = 'blocked', jobs,
 const written = (key, version, result = {text: plan(version)}) => [key, key === 'compose' ? 'compose' : 'revise', result.text ? 'completed' : 'failed', result, key === 'compose' ? [] : ['review']];
 const judged = (key, verdict) => [key, 'review', 'completed', verdict, [key === 'review' ? 'compose' : 'revision']];
 const REFUSED = (a = 1) => [written('compose', a), judged('review', refused(a)), written('revision', a + 1), judged('review_again', refused(a + 1))];
+const INTERRUPTED = ['review', 'review', 'failed', {detail: 'Provider unavailable', providerFailure: true}, ['compose']];
 const jobId = (db, mission, key) => scalar(db, 'select id from public.mission_assignments where mission_id=$1 and job_key=$2', [mission, key]);
 const run = (db, mission) => one(db, 'select * from public.project_runs where mission_id=$1', [mission]);
-const minutes = async (db, value) => Math.round((Date.parse(value) - (await scalar(db, 'select clock_timestamp() t')).getTime()) / 60000);
 
 // The project worker's claim, and its start of the next version with the ids that lib/projects/specification-recovery.ts hands over.
 async function start(db, ids, source, more = {}) {
@@ -128,7 +126,7 @@ test('the run of a refused plan ends, the next version starts from the saved pla
   // Both carry the start of their transaction, as the words of the owner do: one that is said while the pass ends the plan counts.
   assert.equal(await scalar(db, "select (r.outcome->>'planEndedAt')::timestamptz=e.created_at s from public.project_runs r join public.project_events e on e.project_id=r.project_id and e.event='plan_revision' where r.mission_id=$1", [mission]), true);
   let p = await project(db, ids.project);
-  assert.deepEqual([p.status, p.phase, p.active_mission_id, p.lease, p.detail], ['running', 'specification', null, null, 'The independent review found open points in the plan. The plan is revised with them now. All finished work is kept.']);
+  assert.deepEqual([p.status, p.phase, p.active_mission_id, p.lease, p.detail], ['running', 'specification', null, null, 'The independent review found open points in the plan. The plan is corrected with them now. All finished work is kept.']);
   assert.deepEqual(await kept(), saved);
 
   p = await start(db, ids, await jobId(db, mission, 'revision'));
@@ -138,57 +136,6 @@ test('the run of a refused plan ends, the next version starts from the saved pla
   assert.match(jobs[1].instruction, /^Write the next complete version of the specification\. Start from the previous version, resolve every finding of its reviews/);
   assert.match(jobs[2].instruction, /^Independently verify the complete specification against the original requirements/, 'the review is ordered as before');
   assert.notEqual(jobs[1].agent_id, jobs[2].agent_id);
-});
-
-test('ten refusals in a row: two versions follow at once, then the pause grows to an hour, and only the owner ends it early', async () => {
-  const {db, ids} = await scenario(), expected = [null, null, 5, 10, 20, 40, 60, 60, 60, 60];
-  for (const [i, wait] of expected.entries()) {
-    const mission = await ended(db, ids, {jobs: REFUSED(2 * i + 1)});
-    assert.equal((await tick(db)).action, 'handled');
-    const {outcome} = await run(db, mission), p = await project(db, ids.project);
-    assert.equal(outcome.round, i + 1); assert.equal(wait === null ? outcome.nextPlanAt ?? null : await minutes(db, outcome.nextPlanAt), wait, 'round ' + (i + 1));
-    assert.equal(p.detail, `The independent review found open points in the plan. The plan is revised with them ${wait ? `after a pause of ${wait} minutes` : 'now'}. All finished work is kept.`);
-    if (!wait) continue;
-    // While it waits each pass ends at once, the project stays running, and nobody is asked.
-    assert.deepEqual((await tick(db)).schedule, {handled: true});
-    const waiting = await project(db, ids.project);
-    assert.deepEqual([waiting.status, waiting.active_mission_id, waiting.lease], ['running', null, null]);
-    await stored(db, `update public.project_runs set outcome=outcome||jsonb_build_object('nextPlanAt',now()-interval '1 second') where mission_id=$1`, [mission]);
-    assert.equal((await tick(db)).action, 'lifecycle', 'the project worker starts the next version');
-  }
-  await start(db, ids, await scalar(db, "select j.id from public.mission_assignments j join public.agent_missions m on m.id=j.mission_id where m.project_id=$1 and j.job_key='revision' order by j.updated_at desc limit 1", [ids.project]));
-  assert.equal((await project(db, ids.project)).status, 'running');
-
-  // What the owner says ends the pause and starts the count again.
-  await stored(db, "update public.mission_assignments set status='completed' where mission_id=(select active_mission_id from public.work_projects where id=$1)", [ids.project]);
-  await stored(db, "update public.agent_missions set status='blocked' where id=(select active_mission_id from public.work_projects where id=$1)", [ids.project]);
-  await tick(db);
-  const last = await one(db, 'select * from public.project_runs where project_id=$1 order by ordinal desc limit 1', [ids.project]);
-  assert.equal(last.outcome.round, 11); assert.deepEqual((await tick(db)).schedule, {handled: true});
-  await stored(db, `insert into public.project_events(project_id,event,data,created_at) values($1,'note','{"text":"Keep it simple."}',clock_timestamp())`, [ids.project]);
-  assert.equal((await tick(db)).action, 'lifecycle');
-  const again = await ended(db, ids, {jobs: REFUSED(30)}); await tick(db);
-  assert.equal((await run(db, again)).outcome.round, 1);
-});
-
-test('the pause spaces repetitions: a version that the review refused does not wait for the interruptions before it, nor the other way round', async () => {
-  const {db, ids} = await scenario(), interrupted = n => [written('compose', n, {})];
-  const course = [['plan_refused', null], ['plan_interrupted', null], ['plan_interrupted', null], ['plan_interrupted', 5], ['plan_interrupted', 10], ['plan_refused', null],
-    ['plan_interrupted', null], ['plan_interrupted', null], ['plan_refused', 5], ['plan_refused', 10], ['plan_interrupted', null]];
-  for (const [i, [reason, wait]] of course.entries()) {
-    const mission = await ended(db, ids, {jobs: reason === 'plan_refused' ? REFUSED(2 * i + 1) : interrupted(2 * i + 1)});
-    assert.equal((await tick(db)).action, 'handled');
-    const {outcome} = await run(db, mission);
-    assert.deepEqual([outcome.reason, outcome.round], [reason, i + 1], 'the recorded round counts every version');
-    assert.equal(wait === null ? outcome.nextPlanAt ?? null : await minutes(db, outcome.nextPlanAt), wait, 'version ' + (i + 1));
-    if (wait) await stored(db, `update public.project_runs set outcome=outcome||jsonb_build_object('nextPlanAt',now()-interval '1 second') where mission_id=$1`, [mission]);
-    assert.equal((await tick(db)).action, 'lifecycle', 'the project worker starts the next version');
-  }
-  // Applied once more it changes nothing, and a function it does not know stays as it is.
-  const text = () => scalar(db, "select pg_get_functiondef('public.project_org_revise_plan(uuid,uuid,text)'::regprocedure) d"), first = await text();
-  await db.query(spacing); assert.equal(await text(), first);
-  const changed = first.replace('if repeats>2 then', 'if repeats>3 then'); await db.query(changed);
-  await assert.rejects(db.query(spacing), /Unexpected definition of project_org_revise_plan/); await db.query('rollback'); assert.equal(await text(), changed);
 });
 
 test('a question that only the owner can answer reaches the owner, and nothing starts before the answer', async () => {
@@ -238,10 +185,10 @@ test('the answer of the owner continues the plan from its saved version, with th
 
 test('a plan mission that ended in another way continues too, and a reviewed plan without a valid form is corrected', async () => {
   const {db, ids} = await scenario();
-  const failed = await ended(db, ids, {jobs: [written('compose', 1), ['review', 'review', 'failed', {detail: 'Provider unavailable', providerFailure: true}, ['compose']]]});
+  const failed = await ended(db, ids, {jobs: [written('compose', 1), INTERRUPTED]});
   await tick(db);
   assert.equal((await run(db, failed)).outcome.reason, 'plan_interrupted');
-  assert.equal((await project(db, ids.project)).detail, 'The work on the plan was interrupted. It continues from the saved state now. All finished work is kept.');
+  assert.equal((await project(db, ids.project)).detail, 'The work on the plan was interrupted. It continues from the saved state after a pause of 5 minutes. All finished work is kept.');
 
   const reviewed = await ended(db, ids, {status: 'completed', jobs: [written('compose', 2), judged('review', {verdict: 'pass', checks: []})]});
   assert.equal((await tick(db)).action, 'lifecycle', 'a finished plan mission is the project worker\'s, whatever the managers have to decide');
@@ -267,7 +214,7 @@ test('what the owner adds is planned for by the Project Director before the next
     const {db, ids} = await scenario();
     await stored(db, "update public.project_runs set outcome=jsonb_build_object('reviewedMissionId',mission_id) where mission_id=$1", [ids.research]);
     let mission;
-    for (let round = 1; round <= (pausing ? 3 : 1); round++) { mission = await ended(db, ids, {jobs: REFUSED(2 * round - 1)}); await tick(db); }
+    mission = await ended(db, ids, {jobs: pausing ? [written('compose', 1), written('revision', 2), INTERRUPTED] : REFUSED()}); await tick(db);
     assert.equal(Boolean((await run(db, mission)).outcome.nextPlanAt), pausing);
     await says(db, ids, 'context', 'The board shows the time as well.');
     const p = await project(db, ids.project);
@@ -482,8 +429,8 @@ test('the owner resumes a project whose plan was stopped or ran out of time in t
   await assert.rejects(says(asked.db, asked.ids, 'resume'), expired);
 
   const {db, ids} = await scenario();
-  for (let round = 1; round <= 3; round++) { await ended(db, ids, {jobs: REFUSED(2 * round - 1)}); await tick(db); }
-  assert.deepEqual((await tick(db)).schedule, {handled: true}, 'the pause after the third refusal');
+  await ended(db, ids, {jobs: [written('compose', 1), INTERRUPTED]}); await tick(db);
+  assert.deepEqual((await tick(db)).schedule, {handled: true}, 'the pause after an interruption');
   await says(db, ids, 'resume');
   assert.equal((await tick(db)).action, 'lifecycle', 'the resume of the owner ends it');
   const other = await scenario({covered: false});

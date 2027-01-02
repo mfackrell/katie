@@ -88,8 +88,8 @@ const room=planRoom(load),TOO_LARGE={version:1,fits:false,checks:[{name:'develop
 const {executeClaim}=modules({'@/lib/missions/inspection':{workflowInspection:async()=>null},...room,
  '@/lib/missions/specification-reading':{withRepositoryReading:async claim=>({mission:claim.mission})},
  '@/lib/projects/start-capacity':{...room['@/lib/projects/start-capacity'],planCapacityOfProject:async(_db,_project,measured)=>desk.large?.has(digest(measured))?TOO_LARGE:{version:1,fits:true,checks:[]}},'@/lib/missions/store':{readMission:async id=>desk.missions.get(id),
- rpc:async(name,args)=>{assert.equal(name,'commit_mission_work');desk.commits.push(args);return true;}}})('@/lib/missions/worker');
-function mission({history=[],covered=true,profile=null,research='Reviewed research: the board needs no server.',evidence={},objective=OBJECTIVE,large}={}){
+ rpc:async(name,args)=>{if(name==='project_org_plan_corrections'){assert.ok(args.p_project);return desk.corrections;}assert.equal(name,'commit_mission_work');desk.commits.push(args);return true;}}})('@/lib/missions/worker');
+function mission({history=[],covered=true,profile=null,research='Reviewed research: the board needs no server.',evidence={},objective=OBJECTIVE,large,corrections:made={failed:0,allowed:2}}={}){
  const project=randomUUID(),recovery=selectPlanRevision(history),missions=new Map(),commits=[],inputs=[];
  for(const id of new Set(history.map(j=>j.mission_id)))missions.set(id,{mission:{id,project_id:project,project_kind:'specification',objective:OBJECTIVE,project_evidence:{}},jobs:history.filter(j=>j.mission_id===id)});
  const {text:_text,...reference}=recovery.checkpoint??{};
@@ -101,7 +101,7 @@ function mission({history=[],covered=true,profile=null,research='Reviewed resear
  // Runs one job. answer: what the model returns, or a function of what it is shown.
  const run=async(role,key,answer,{result=null,instruction='Produce the assigned specification.',dependencies=[],program=profile==='game'?counterCheck:null}={})=>{
   const job={id:randomUUID(),mission_id:m.id,job_key:key,role,agent_id:m.team[role==='review'?1:0].id,instruction,status:'running',payload:{},result,dependencies,attempts:1,lease:randomUUID()};
-  jobs.push(job);desk={missions,commits,large};
+  jobs.push(job);desk={missions,commits,large,corrections:made};
   const model=async(claim,instructions,input,tools)=>{
    const shown=JSON.parse(input.split('\nEvidence and candidate:\n').at(-1));inputs.push({key,instructions,input,shown,tools});
    const text=typeof answer==='function'?answer(shown):answer;
@@ -153,6 +153,14 @@ test('the writer of the next mission gets the current plan and every review of t
  assert.match(again.shown.priorFindings[0].findings[0],/Open point 5/);assert.equal(again.shown.priorFindings.length,5);
  assert.match(revision.shown.priorReviewFindings[0].findings[0],/Open point 5/);assert.equal(revision.shown.priorReviewFindings.length,5);
  assert.equal(h.commits.at(-1).p_mission_status,'completed');
+});
+
+test('the review of the last correction ends the plan mission: no further version is bought, and its findings are saved',async()=>{
+ const history=written([[{text:text(1)},refusal(1)],[{text:text(2)},refusal(2)]]),judge=async setup=>{const h=mission(setup);await h.run('compose','compose',text(3));return h.run('review','review',review('revise','The reset has no scenario.'),{dependencies:['compose']});};
+ const last=(await judge({history,corrections:{failed:1,allowed:2}})).commit;
+ assert.deepEqual([last.p_children,last.p_mission_status,last.p_result.verdict],[[],'blocked','changes_requested']);assert.match(JSON.stringify(last.p_result.findings),/The reset has no scenario/);
+ // One that may follow is written, and the first version of a plan is no correction.
+ for(const setup of [{history,corrections:{failed:1,allowed:3}},{corrections:{failed:1,allowed:2}}])assert.deepEqual((await judge(setup)).commit.p_children.map(c=>c.key),['revision','review_again']);
 });
 
 test('a version that a review refused already is not reviewed again: its writer is told, and the next answer counts',async()=>{

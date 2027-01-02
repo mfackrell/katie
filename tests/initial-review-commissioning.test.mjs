@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
+import {selectionAssignments} from './helpers/selection-assignments.mjs';
 
 function fixture({available=30000,countFailure=false,badMarker=false,rebalance=false,specification=false,countTokens=1000,version=1,metered=false}={}){
  const id=()=>randomUUID(),project=id(),principal=id(),writer=id(),reviewer=id(),writerAgent=id(),reviewerAgent=id(),managerAgent=id();
@@ -44,6 +45,7 @@ function fixture({available=30000,countFailure=false,badMarker=false,rebalance=f
     {action:'amend_delegation',nodeId:reviewer,expectedTokens:available,tokens:25000,reason:'Commission the existing independent review.'},
    ]}:available>=args.p_tokens?{commands:[],availableTokens:available,...(metered?{metered:true}:{})}:null;
    if(name==='project_org_decide'||name==='commit_mission_work')return true;
+   if(name==='mission_selection_assignments')return selectionAssignments(rows.mission_assignments,args.p_job);
    throw Error('Unexpected RPC '+name);},
  }});
  const count=async(request,reference)=>{countCalls++;if(countFailure)throw Error('Native input counter unavailable');return {inputTokens:countTokens,...reference,requestHash:specification?createHash('sha256').update(JSON.stringify(load('@/lib/missions/initial-review-request').initialReviewCountRequest(request,reference.model))).digest('hex'):'a'.repeat(64),checkedAt:new Date().toISOString()};};

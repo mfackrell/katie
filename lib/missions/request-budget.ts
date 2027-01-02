@@ -9,7 +9,7 @@ function specificationStages(claim:Claim){return (claim.mission.project_evidence
 export type MissionCapacity={authorized:boolean;remainingTokens:number;callsRemaining:number;routingCallsRemaining:number;metered?:boolean;reason?:string};
 export const DEFAULT_MISSION_INPUT_LIMIT=48000;
 export const PROJECT_MANAGEMENT_INPUT_LIMIT=96000;
-/** The specification mission of a covered project (lib/projects/worker.ts marks it): its plan is revised until the independent review approves it. */
+/** The specification mission of a covered project (lib/projects/worker.ts marks it): its plan is corrected from the saved versions. */
 export const isPlanRevision=(mission:{project_kind?:unknown;project_evidence?:unknown})=>
  mission.project_kind==='specification'&&(mission.project_evidence as {planRevision?:unknown}|null)?.planRevision===true;
 export function developmentPackageInputLimit(role:'compose'|'review',game:boolean):number{

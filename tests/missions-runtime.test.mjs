@@ -198,7 +198,7 @@ test('a choice of source files is a short structured answer in any step, never a
    assert.equal((await f.call({mission:m,job:j},'Choose files','{"files":{}}','none','source_selection')).text,answer);
    const request=f.ledger[0];assert.equal(f.count(),1);assert.equal(f.rpcs.includes('checkpoint_mission_specification_draft'),false,'it is not saved as a draft');
    assert.equal(request.text.format.name,'mission_review_source_selection');assert.equal(request.text.format.strict,true);
-   assert.deepEqual(request.text.format.schema.required,['paths','find']);
+   assert.deepEqual(request.text.format.schema.required,['paths','find','complete']);
    assert.ok(request.max_output_tokens<=6000);assert.doesNotMatch(request.instructions,/COMPACT SERIALIZATION|GAME SPECIFICATION/i,kind+' '+role);
   }
  }finally{if(prior===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=prior;}
@@ -426,6 +426,15 @@ test('HTTP status retries retained management transport once without interpretin
   assert.equal(committed.p_result.diagnostic.httpStatus,typeof item.error.status==='number'?item.error.status:item.error.response?.status);
   assert.equal(result.outcomes[0].status,item.retry?'retrying':'blocked');assert.equal(JSON.stringify({mission:m,job:j}),original,'Requeue must not reset consumed attempts or replace retained authority');
  }
+});
+test('an assignment whose call the spending ceiling refused waits with its attempt, and its project is held',async()=>{
+ const m=mission(),j=job(m);m.project_id=randomUUID();m.project_kind='management';j.attempts=2;let claim={mission:m,job:j};const written=[];
+ const refusal=Error('Mission state operation failed: {"code":"P0001","details":null,"hint":null,"message":"PROJECT_SPENDING_CEILING needed=300000 spent=4900000 reserved=0 ceiling=5000000"}');
+ const load=modules({'@/lib/projects/organization':{executeManagementClaim:async()=>{throw refusal;},ManagementCommandRejection:class extends Error{},directorRecoveryRelease:()=>undefined},
+  '@/lib/missions/store':{rpc:async(name,args)=>{if(name==='claim_mission_work'){const next=claim;claim=null;return next;}if(['commit_mission_work','project_spending_hold'].includes(name))written.push([name,args]);return null;}}},{Error});
+ await load('@/lib/missions/worker').runMissionBatch();
+ assert.deepEqual(written.map(([name,args])=>[name,args.p_status??null,args.p_mission_status??null]),[['commit_mission_work','waiting_external',null],['project_spending_hold',null,null]]);
+ assert.deepEqual({...written[1][1]},{p_project:m.project_id,p_needed:300000});
 });
 test('HTTP transport retries preserve checkpoint and unresolved-provider exclusions',async()=>{
  for(const kind of ['checkpoint','unresolved','authority-rejection']){
@@ -819,6 +828,13 @@ test('specification admission denial preserves the previous rejected draft witho
  assert.equal(committed.p_result.rejectedSpecification,'new exact draft');
  assert.equal(committed.p_result.specificationValidationFeedback,'new feedback');
  assert.equal(committed.p_status,'failed');
+ // Only an answer that was refused for its form is counted as one, over every attempt; a provider that fails is not.
+ assert.equal(committed.p_result.refusedForms,1);
+ j.result={...j.result,refusedForms:1};claimed=false;
+ await load('@/lib/missions/worker').runMissionBatch(async()=>{throw new MissionModelFailure('Invalid game specification',{rejectedSpecification:'third draft',specificationValidationFeedback:'more feedback',specificationCharacters:11});});
+ assert.equal(committed.p_result.refusedForms,2);claimed=false;
+ await load('@/lib/missions/worker').runMissionBatch(async()=>{throw Error('fetch failed');});
+ assert.equal(committed.p_result.refusedForms,1);
 });
 
 

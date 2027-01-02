@@ -88,8 +88,8 @@ export async function missionModel(claim:Claim,instruction:string,input:string,t
    finish:async(id,tokens,receipt)=>{await finishMissionCall(id,tokens,claim.mission.project_id?receipt:undefined,executionDeadline);}
   },fixedModel:ordinary?{provider:'openai',modelId:'gpt-5.3-codex'}:undefined,research:tools==='research',review:claim.job.role==='review',
   // The server already knows specification writing is architecture/planning.
-  // Avoid paying a second classifier to rediscover this known phase.
-  planning:claim.job.role==='plan'||(claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)),
+  // Avoid paying a second classifier to rediscover this known phase. A decision of a project's management is planning too.
+  planning:claim.job.role==='plan'||claim.mission.project_kind==='management'||(claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)),
   synthesis:['compose','revise'].includes(claim.job.role),...(keep?{retained:keep}:{})});
   return claim.mission.project_kind==='management'?await executiveChoices(routed):routed;
  };
@@ -205,13 +205,15 @@ async function executeMissionModel(claim:Claim,instruction:string,input:string,t
   const calculatorPhase=tools!=='calculate'?'':'\nUse the calculator whenever the assignment needs arithmetic; for qualitative analysis without arithmetic, return the complete analysis directly without a tool call. Return the COMPLETE assigned analysis as explanatory prose and tables when ready. Do not emit tool arguments as your final answer. '+(calculatorAvailable?`Request useful independent calculations together. At most ${8-calculations.length} additional calculator calls are available across ${3-turn} remaining tool turns; finish as soon as you have the needed results.`:'The calculator phase is finished. No tools remain; finish using the returned results and state any remaining limitation.');
   // The JSON-object transport must be named in the input itself; jsonObjectInput guarantees it.
   const request=jsonObjectInput({...(ordinary?{service_tier:'default'}:{}),model:selectedModel,instructions:instruction+(gameSpecification&&!specificationPatch&&!specificationEdits&&drafting?GAME_SPECIFICATION_EXECUTION_RULES:'')+calculatorPhase+simulatorPhase+(tools==='research'?'\nUse live web search for this assignment and cite consulted primary pages with native inline URL citations. Use at most four native web calls. If the first query returns no results, broaden the query before concluding that research is unavailable. Return source-supported findings and explicitly identify gaps; do not substitute remembered URLs or claim uncited research.':'')+(gameSpecification&&specificationV2&&!specificationPatch&&drafting?'\n'+COMPACT_GAME_INSTRUCTION:''),input:context,max_output_tokens:outputTokens,store:false,executionEffort:targetedPatch?'low' as const:deliverableEnvelope?'medium' as const:undefined,...(thinking?{reasoning:{effort}}:{}),
+   // Every call of an assignment starts with the same text, which the provider then reads from its cache.
+   ...(choice.provider.name==='openai'&&!ordinary?{prompt_cache_key:claim.job.id}:{}),
    ...(managementEnvelope?{text:{format:{type:'json_object'}}}:reviewFormat?{text:{format:missionReviewFormat(reviewFormat)}}:targetedPatch||specificationPatch?{text:{format:zodTextFormat(missionRevisionPatchSchema,'mission_revision_patch')}}:claim.job.role==='plan'?{text:{format:zodTextFormat(planSchema,'mission_plan')}}:claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?{text:{format:gameSpecification||specificationEdits?{type:'json_object'}:zodTextFormat(projectPlanSchema.omit({game:true}),'project_specification')}}:deliverableEnvelope?{text:{format:zodTextFormat(missionDeliverableSchema,'mission_deliverable')}}:{}),
    ...(tools==='research'?{tools:[{type:'web_search',search_context_size:'low'}],include:['web_search_call.action.sources'],tool_choice:'required',max_tool_calls:4}:calculatorAvailable?{tools:[calculator],tool_choice:'auto'}:
     // With store:false the thought before a tool call travels with the conversation.
     tools==='simulate'?{tools:[SIMULATION_TOOL],tool_choice:simulatorAvailable?'auto':'none',...(thinking?{include:['reasoning.encrypted_content']}:{})}:{}),
   });
   const countInput:Record<string,unknown>={...request};
-  delete countInput.service_tier;delete countInput.max_output_tokens;delete countInput.store;delete countInput.max_tool_calls;delete countInput.include;
+  delete countInput.service_tier;delete countInput.max_output_tokens;delete countInput.store;delete countInput.max_tool_calls;delete countInput.include;delete countInput.prompt_cache_key;
   const countingTimeout=Math.min(15000,executionDeadline-Date.now()-5000);
   if(countingTimeout<1000)throw Error('Mission execution time window exhausted before dispatch; saved work remains intact');
   let countFailure:{code:string;httpStatus?:number}|undefined;

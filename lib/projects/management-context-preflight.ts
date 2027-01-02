@@ -6,7 +6,7 @@ import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {DEFAULT_MISSION_INPUT_LIMIT,missionInputLimit} from '@/lib/missions/request-budget';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
 import {specificationFollowupStage} from '@/lib/missions/specification-followup-request';
-import {selectionRouting,sharesSelection} from '@/lib/missions/model-selection';
+import {selectionAssignments,selectionRouting} from '@/lib/missions/model-selection';
 import {completedSpecificationHandoff} from '@/lib/missions/completed-specification-handoff';
 import {initialDevelopmentScopeCommand} from './initial-development-scope';
 import {
@@ -296,8 +296,9 @@ async function preflightInitialSpecificationReview(p:Project,managementEvidence:
         throw Error('Initial specification candidate SMART authority changed');
     const cutoff=Math.min(...[p.deadline,mission.deadline,principal.deadline,writer.deadline,reviewer.deadline].map(v=>Date.parse(String(v))));
     if(!Number.isFinite(cutoff)||cutoff-Date.now()<180000)throw Error('Initial specification review execution window is insufficient');
-    const calls=await completeManagementRows<ManagementRow>(()=>db.from('mission_calls').select('id,lease,created_at,status,reserved_tokens,actual_tokens,model,provider_receipt')
-        .eq('job_id',candidate.id),'id');
+    const sharing=await selectionAssignments(candidate.id);
+    const calls=await completeManagementRows<ManagementRow>(()=>db.from('mission_calls').select('id,job_id,lease,created_at,status,reserved_tokens,actual_tokens,model,provider_receipt')
+        .in('job_id',sharing),'id');
     const authenticated=(call:ManagementRow,operation:string)=>{
         const envelope=call.provider_receipt as {version?:number;receipt?:ManagementRow}|null,receipt=envelope?.receipt;
         return call.status==='completed'&&Number.isSafeInteger(call.actual_tokens)&&Number(call.actual_tokens)>0
@@ -307,7 +308,7 @@ async function preflightInitialSpecificationReview(p:Project,managementEvidence:
             &&call.model===String(receipt.provider)+':'+String(receipt.model)
             &&Number((receipt.usage as ManagementRow)?.total_tokens)===call.actual_tokens;
     };
-    const execution=calls.filter(c=>authenticated(c,'execution')&&c.model===candidate.result?.provider+':'+candidate.result?.model)
+    const execution=calls.filter(c=>c.job_id===candidate.id&&authenticated(c,'execution')&&c.model===candidate.result?.provider+':'+candidate.result?.model)
         .sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)))[0];
     if(!execution||!selectionRouting(calls.filter(c=>authenticated(c,'routing')),execution,calls).length)
         throw Error('Initial specification review authenticated candidate receipts unavailable');
@@ -387,9 +388,10 @@ async function preflightSpecificationFollowup(p:Project,managementEvidence:unkno
     }
     const cutoff=Math.min(...cutoffs.map(v=>Date.parse(String(v))));
     if(!Number.isFinite(cutoff)||cutoff-Date.now()<180000)throw Error('Specification follow-up execution window is insufficient');
+    const selections=new Map(await Promise.all(completed.map(async job=>[job.id,await selectionAssignments(job.id)] as const)));
     const calls=await completeManagementRows<ManagementRow>(()=>db.from('mission_calls')
         .select('id,job_id,lease,created_at,status,reserved_tokens,actual_tokens,model,provider_receipt')
-        .in('job_id',completed.map(j=>j.id)),'id');
+        .in('job_id',[...new Set([...selections.values()].flat())]),'id');
     const authenticated=(call:ManagementRow,operation:string)=>{
         const envelope=call.provider_receipt as {version?:number;receipt?:ManagementRow}|null,receipt=envelope?.receipt;
         return call.status==='completed'&&Number.isSafeInteger(call.actual_tokens)&&Number(call.actual_tokens)>0
@@ -401,7 +403,7 @@ async function preflightSpecificationFollowup(p:Project,managementEvidence:unkno
     };
     for(const job of completed){
         const executions=calls.filter(c=>c.job_id===job.id&&authenticated(c,'execution'));
-        const sharing=completed.filter(j=>sharesSelection(j,job)).map(j=>j.id);
+        const sharing=selections.get(job.id)!;
         if(!executions.some(execution=>selectionRouting(calls.filter(c=>sharing.includes(String(c.job_id))&&authenticated(c,'routing')),execution,calls.filter(c=>sharing.includes(String(c.job_id)))).length))
             throw Error('Specification follow-up authenticated source receipts unavailable');
     }

@@ -108,7 +108,7 @@ test('only the per-round budget of a streamed request ends a round; every other 
   assert.equal((await plain.post(unstreamed)).status,403);
   assert.deepEqual(plain.failures,['plan-exhausted','plan-exhausted']);
  }finally{await plain.close();}
- for(const [code,kind] of [['GATEWAY_ADMISSION_DENIED','admission'],['GATEWAY_REQUEST_EXCEEDS_GRANT','admission'],['GATEWAY_EXECUTION_STOPPED','authorization'],['GATEWAY_UPSTREAM_UNCERTAIN','upstream-uncertain'],['SOMETHING_ELSE','gateway-failure']]){
+ for(const [code,kind] of [['GATEWAY_ADMISSION_DENIED','admission'],['GATEWAY_REQUEST_EXCEEDS_GRANT','admission'],['GATEWAY_SPENDING_CEILING','spending-ceiling'],['GATEWAY_EXECUTION_STOPPED','authorization'],['GATEWAY_UPSTREAM_UNCERTAIN','upstream-uncertain'],['SOMETHING_ELSE','gateway-failure']]){
   const run=await gateway({caps:{maxCalls:5,maxTokens:1000},roundEnd:()=>true,forward:async()=>{throw Error(code);}});
   try{assert.equal((await run.post(request)).status,403);assert.deepEqual(run.failures,[kind]);}finally{await run.close();}
  }
@@ -134,9 +134,11 @@ test('a writing worker is told about dependencies, finishing and earlier rounds;
  assert.match(finishing,/run again every check you can run here that failed/);
  assert.match(finishing,/keep fixing it in this turn/);
  assert.match(earlier,/git log --stat/);assert.match(earlier,/never restore an approach that has already failed/);
- for(const text of [dependencies,finishing,earlier])assert.doesNotMatch(text,/tic-tac|\btoe\b|checkers|chess|milestone|mission|playwright|typecheck|\btsc\b/i,'general wording only');
+ for(const text of [dependencies,finishing,earlier,constant('limited')])assert.doesNotMatch(text,/tic-tac|\btoe\b|checkers|chess|milestone|mission|playwright|typecheck|\btsc\b/i,'general wording only');
  assert.match(child,/const anchored=efficiency\+reading\+turns\+allowance\+phaseStandard\+functionStandard\+controlStandard\+\(reviewing\?/,'reviews are told their allowance too');
- assert.match(child,/:prompts\[phase\]\+creationScope\+testScope\+editing\+dependencies\+finishing\+\(phase==='repair'\?earlier:''\)\);/);
+ assert.match(child,/:prompts\[phase\]\+creationScope\+testScope\+editing\+dependencies\+finishing\+\(phase==='repair'\?earlier\+limited:''\)\);/);
+ const limited=constant('limited');
+ assert.match(limited,/two repairs did not solve ends the work/);assert.match(limited,/CHECK_DEFECT:/);assert.match(limited,/This accepts nothing/);assert.match(limited,/Never say it without having measured/);
  assert.match(child,/const roundCalls=Number\(process\.env\.KATIE_NATIVE_ROUND_CALLS\);/);
  assert.match(child,/Number\.isSafeInteger\(roundCalls\)&&roundCalls>0\?' REQUEST ALLOWANCE: this round allows '\+roundCalls\+' model requests in total/);
 });

@@ -3,7 +3,7 @@
 import {existsSync,mkdirSync,writeFileSync,readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {summarizeNativeEvent,worktreeEvidence,worktreeMatchesHead,worktreeState} from '/trusted/native-execution-evidence.mjs';
-import {executeSharedNativePhase,assertNativeArmPhase,nativePromptRequest,nativeContinuedRepair} from '/trusted/shared-native-phase.mjs';
+import {executeSharedNativePhase,assertNativeArmPhase,nativePromptRequest,nativePromptFindings} from '/trusted/shared-native-phase.mjs';
 import {NATIVE_GATEWAY_URL,NATIVE_WORKER,NATIVE_COMMAND_OUTPUT_BYTES,nativeCodexConfig,assertNativeEffectivePolicy} from '/trusted/shared-native-policy.mjs';
 // Public ESM entry of the pinned SDK; CommonJS resolution rejects its import-only exports.
 import {Codex} from '/work/node_modules/@openai/codex-sdk/dist/index.js';
@@ -17,19 +17,19 @@ const phase=process.env.KATIE_NATIVE_PHASE||'implementation';
 assertNativeArmPhase(arm,phase);
 const baseline=process.env.KATIE_NATIVE_BASELINE_SHA;
 if(!/^[a-f0-9]{40}$/.test(baseline??''))throw Error('NATIVE_BASELINE_MISSING');
-// The writer of a run keeps its home from one writing phase to the next. A reviewer always gets an empty one.
-const kept=process.env.KATIE_NATIVE_WRITER_HOME==='/writer/home';
-const root='/work',home=kept?'/writer/home':'/tmp/native-home',state=join(home,'.codex'),lastThread=join(home,'last-thread');
+const root='/work',home='/tmp/native-home',state=join(home,'.codex');
 mkdirSync(state,{recursive:true});
 const gateway=NATIVE_GATEWAY_URL;
-const worker=process.env.KATIE_NATIVE_WORKER==='1'?NATIVE_WORKER:null;
+const escalated=process.env.KATIE_NATIVE_ESCALATED==='1';
+const worker=process.env.KATIE_NATIVE_WORKER!=='1'?null:escalated?{...NATIVE_WORKER,effort:{...NATIVE_WORKER.effort,[phase]:NATIVE_WORKER.escalatedEffort}}:NATIVE_WORKER;
 writeFileSync(join(state,'config.toml'),nativeCodexConfig(gateway,worker,phase));
-const earlierThread=kept&&phase==='repair'&&worker&&existsSync(lastThread)&&existsSync('/trusted/review-findings.txt')?readFileSync(lastThread,'utf8').trim():'';
 const bearer=process.env.KATIE_NATIVE_BRIDGE_TOKEN;
 const model=process.env.KATIE_NATIVE_MODEL;
 assertNativeEffectivePolicy({gateway,model,arm,phase});
 if(!bearer||!model||process.env.KATIE_OUTER_SANDBOX_CONFIRMED!=='1')
  throw Error('NATIVE_WORKER_NOT_ATTESTED');
+const request=readFileSync('/trusted/AGENT_REQUEST.md','utf8');
+const findings=phase==='repair'&&existsSync('/trusted/review-findings.txt')?readFileSync('/trusted/review-findings.txt','utf8'):'';
 const prompts={
  implementation:'Read the immutable owner request at /trusted/AGENT_REQUEST.md, and /trusted/review-findings.txt when it is supplied. Complete the approved engineering work within the permitted paths. Run tests. Do not publish, merge or deploy.',
  review:'You are a fresh independent reviewer. Read the immutable owner request at /trusted/AGENT_REQUEST.md and inspect all uncommitted changes and tests against the approved request. Do not edit any file. Your FINAL reply must start with precisely PASS or CHANGES_REQUESTED, followed by actionable findings. Never say PASS if you cannot independently verify requirements and scope.',
@@ -44,7 +44,7 @@ const reviewImages=visual?visual.profiles.map(p=>'/trusted/visual/'+(p.reviewScr
 // What a reviewer may reject a screenshot for. Stated by the platform for every project, and in the
 // same words to the reviewer of the deployed result (lib/missions/worker.ts): a review that may fail
 // work for anything it would have placed differently never ends, because every repair moves something.
-const reviewStandard=' GROUNDS FOR CHANGES_REQUESTED: only a defect, which is a requirement of the request that the work does not meet, behaviour that is wrong or unsafe, or a change outside the approved scope. A preference that the request does not state (naming, structure, style, placement) is not a defect: mention it if useful, but it is never a reason for CHANGES_REQUESTED.';
+const reviewStandard=' GROUNDS FOR CHANGES_REQUESTED: only a defect, which is a requirement of the request that the work does not meet, behaviour that is wrong or unsafe, or a change outside the approved scope. When an earlier independent finding that you were given is still not met, begin its line with STILL OPEN: and name it as before; say so only when it is the same defect. A preference that the request does not state (naming, structure, style, placement) is not a defect: mention it if useful, but it is never a reason for CHANGES_REQUESTED.';
 // What is due now. The request holds the whole outcome, including what only a deployment can show. A review that asked for that
 // here could never pass, and a repair could only write documents about it.
 const phaseStandard=' WHAT IS DUE NOW: this is development. The platform deploys the work and checks it on production after it is accepted here. Due now are the working code, tests that prove its behaviour, and what the product itself must record for a later live check. Evidence that only a deployment can give (live provider receipts, production use, a deployed or merged revision, release records) is not due, also when the request, an earlier finding or an unresolved finding asks for it: it is never a defect of this work. Never write documents, placeholders or checklists that stand in for it. A file cannot name the commit that holds it; the receipts of the platform do. A revision or verdict written into a file is no evidence, and one that is missing or names an earlier commit is never a defect, also when an earlier finding says so: do not update it, remove it. Name such a requirement once in your final message as DUE AFTER DEPLOYMENT, and never report it as met.';
@@ -66,12 +66,15 @@ const editing=' EDITING FILES: change files with the `apply_patch` shell command
 const dependencies=' DEPENDENCIES: this checkout holds the same locked packages as the trusted verifier. Nothing can be installed, added or upgraded during the run, and package manifests are outside your scope unless the approved paths list them. A module that does not resolve here does not resolve for the verifier either, so an import of it is a defect of the importing file: rewrite that file with what the repository already provides, or remove the file (for example with `git rm`) when the request does not require it. Never import a file that does not exist.';
 const finishing=' FINISHING: before you end your turn, run again every check you can run here that failed. While such a check still reports an error in a file you may change, the work is not finished: keep fixing it in this turn. An error that lies only in files outside the approved paths is not yours to fix; name it in your final message.';
 const earlier=' EARLIER ROUNDS: earlier repair rounds on this work are commits of this checkout (inspect them with `git log --stat -6` and `git show`). When the findings repeat a failure that an earlier round already tried to fix, read that attempt first and choose a different approach; never restore an approach that has already failed.';
+// Two repairs of one problem are all it gets. A worker that bends a correct application until a wrong check takes it makes
+// both worse; it can say so instead, and the check is then examined outside of the project.
+const limited=' LIMIT OF REPAIRS: a problem that two repairs did not solve ends the work, so find its cause first: measure it (for example with a small script or a test), do not guess. Repair only what the findings name and read only the files they concern. When your measurements show that the application already does what the request asks for and the check itself is wrong, leave the application as it is, or restore it where an earlier round bent it to suit the check, and begin your final message with CHECK_DEFECT: followed by the element or file as the finding names it, and what you measured. This accepts nothing; it only ends the repairs of a correct application. Never say it without having measured.';
 // How a turn ends and how long a reply may be: without this a worker stops with a plan, an offer or a report of work that
 // it never did, or loses a whole file in a reply that is cut off.
 const turns=worker?' YOUR TURN: a reply that runs no command ends your turn, and nobody reads it before the work is judged. Never end a turn with a plan, a question, an offer or a report of something you did not do: do it first, then report what the commands showed. One reply holds at most '+worker.replyTokens.toLocaleString('en-US')+' tokens, your reasoning included, and a longer one is lost as a whole: write a long file in several parts.':'';
 const roundCalls=Number(process.env.KATIE_NATIVE_ROUND_CALLS);
 const allowance=Number.isSafeInteger(roundCalls)&&roundCalls>0?' REQUEST ALLOWANCE: this round allows '+roundCalls+' model requests in total, and every reply that runs commands uses one, however many commands it holds. Plan the work so that your final reply is sent within them: send several commands in one reply and keep the last request for the final reply.':'';
-const anchored=efficiency+reading+turns+allowance+phaseStandard+functionStandard+controlStandard+(reviewing?prompts[phase]+reviewStandard+' If /trusted/review-findings.txt is supplied, read its trusted deterministic verification results as evidence; independently assess the source and do not treat a passing test as proof of all requirements. Independently inspect the complete diff with git diff '+baseline+'...HEAD. Verify that commit HEAD contains all reviewed changes.'+visualInstruction:prompts[phase]+creationScope+testScope+editing+dependencies+finishing+(phase==='repair'?earlier:''));
+const anchored=efficiency+reading+turns+allowance+phaseStandard+functionStandard+controlStandard+(reviewing?prompts[phase]+reviewStandard+' If /trusted/review-findings.txt is supplied, read its trusted deterministic verification results as evidence; independently assess the source and do not treat a passing test as proof of all requirements. Independently inspect the complete diff with git diff '+baseline+'...HEAD. Verify that commit HEAD contains all reviewed changes.'+visualInstruction:prompts[phase]+creationScope+testScope+editing+dependencies+finishing+(phase==='repair'?earlier+limited:''));
 // The host decides whether a writing turn that left nothing to commit is followed up. "Nothing to commit" is the
 // lifecycle's own measure of a repair without progress. A tree that a run restored with unfinished work has something to
 // commit from the start: there, a turn that wrote nothing is told so once, in its own session. Only the approved paths count:
@@ -80,15 +83,10 @@ const followUp=!reviewing&&process.env.KATIE_NATIVE_UNCHANGED_FOLLOW_UP==='1';
 const writeScope=JSON.parse(process.env.KATIE_NATIVE_WRITE_SCOPE??'null');
 const restored=followUp&&!worktreeMatchesHead(root,writeScope)?worktreeState(root,writeScope):null;
 const unchanged=followUp?()=>restored?worktreeState(root,writeScope)===restored:worktreeMatchesHead(root,writeScope):null;
-const {reviewMessage,threadId,resumed}=await executeSharedNativePhase({
- resume:/^[\w-]{1,100}$/.test(earlierThread)?{threadId:earlierThread,input:nativeContinuedRepair(readFileSync('/trusted/review-findings.txt','utf8'),allowance)}:null,
- Codex,arm,phase,gateway,bearer,model,home,state,root,prompt:anchored+nativePromptRequest(readFileSync('/trusted/AGENT_REQUEST.md','utf8'),worker),reviewImages,unchanged,worker:worker&&restored?{...worker,unchangedTurns:1}:worker,
+const {reviewMessage}=await executeSharedNativePhase({
+ Codex,arm,phase,gateway,bearer,model,home,state,root,prompt:anchored+nativePromptRequest(request,worker)+nativePromptFindings(findings,request,worker),reviewImages,unchanged,worker:worker&&restored?{...worker,unchangedTurns:1}:worker,
  onEvent:event=>{const safe=summarizeNativeEvent(event,[bearer]);if(safe&&event.type==='item.completed'&&['command_execution','file_change'].includes(event.item?.type))safe.worktree=worktreeEvidence(root,[bearer]);if(safe)process.stdout.write('NATIVE_EXECUTION_EVENT='+JSON.stringify(safe)+'\n');}
 });
-if(kept&&!reviewing){
- if(threadId)writeFileSync(lastThread,threadId);
- process.stdout.write('NATIVE_WRITER_SESSION='+(resumed?'continued':'new')+'\n');
-}
 if(phase==='review'||phase==='final-review'){
  const verdict=/^PASS(?:\s|$)/.test(reviewMessage.trim())?'pass':'changes_requested';
  let visualReview=null;
