@@ -9,7 +9,8 @@ test('automatic guest session protects data-backed Katie workspace, including de
   for(const path of ['/', '/agents', '/conversations', '/conversations/new',
     '/conversations/11111111-1111-4111-8111-111111111111',
     '/work','/work/current','/specialists','/specialists/123',
-    '/settings','/settings/advanced','/search','/legacy','/developer']){
+    '/settings','/settings/advanced','/search','/legacy','/developer','/intelligent-developer',
+    '/intelligent-developer/11111111-1111-4111-8111-111111111111']){
     assert.equal(requiresKatieWorkspaceSession(path),true,path);
   }
 });
