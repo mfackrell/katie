@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "functions": {
+    "api/index.mjs": { "maxDuration": 800, "includeFiles": "machine/**", "supportsCancellation": true }
+  },
+  "regions": ["pdx1"],
+  "rewrites": [{ "source": "/(.*)", "destination": "/api" }],
+  "crons": [{ "path": "/tick", "schedule": "* * * * *" }]
+}
