@@ -4,20 +4,11 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { AssistantMarkdown } from "@/components/assistant-markdown";
 import { DeleteConfirmationDialog } from "@/components/delete-confirmation-dialog";
+import { API, ProjectRow, Status, when, type Overview, type Project } from "@/components/intelligent-developer-projects";
 import { SelfToolsOwnerSession } from "@/components/self-tools-owner-session";
 import { useResource } from "@/components/workspace-data";
 
 /** Intelligent Developer (ID) in Katie: assign a project, read its reports, answer it, and give it its keys. */
-const API = "/api/intelligent-developer";
-type Project = {
-  id: string; title: string; is_test: boolean; model: string; created_at: string; updated_at: string; finished_at: string | null;
-  status: "working" | "waiting" | "verifying" | "completed" | "stopped"; waiting_for: "answer" | "limit" | "fault" | null;
-};
-type Overview = {
-  settings: { model: string; effort: string; paused: boolean; project_limit_usd: number; alive: boolean };
-  connections: { service: string; host: string | null; updated_at: string }[];
-  projects: (Project & { latest: { author: string; kind: string; body: string; created_at: string } | null })[];
-};
 type Check = { requirement?: string; passed?: boolean; evidence?: string };
 type Message = {
   id: number; author: "owner" | "developer" | "verifier" | "system"; kind: string; body: string; seen: boolean; created_at: string;
@@ -45,18 +36,7 @@ const quiet = "inline-flex min-h-11 items-center justify-center rounded-lg borde
 const main = "min-h-11 rounded-xl bg-emerald-400 px-6 py-3 font-semibold text-zinc-950 disabled:opacity-40";
 const input = "w-full min-w-0 rounded-xl border border-white/15 bg-zinc-900 px-4 py-3 text-base outline-none focus:border-emerald-400";
 const page = "mx-auto max-w-5xl px-5 py-10 sm:px-10";
-const when = (value: string) => new Date(value).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 const ended = (project: Project) => project.status === "completed" || project.status === "stopped";
-
-function statusOf(project: Project) {
-  if (project.status === "waiting") return { answer: "Needs your answer", limit: "Paused at its limit", fault: "Paused by a problem" }[project.waiting_for ?? "answer"];
-  return { working: "Working", verifying: "Checking the result", completed: "Done", stopped: "Stopped" }[project.status];
-}
-
-function Status({ project }: { project: Project }) {
-  const color = project.status === "waiting" ? "border-amber-400/30 text-amber-200" : project.status === "completed" ? "border-emerald-400/30 text-emerald-200" : "border-white/10 text-zinc-300";
-  return <span className={`inline-flex shrink-0 rounded-full border px-3 py-1 text-xs ${color}`}>{statusOf(project)}</span>;
-}
 
 function Problem({ children }: { children: ReactNode }) {
   return children ? <p role="alert" className="my-3 rounded-xl border border-amber-400/30 p-4 text-sm text-amber-100">{children}</p> : null;
@@ -97,26 +77,6 @@ function useDraft(key: string) {
     setText(value);
     try { if (value) localStorage.setItem(name, value); else localStorage.removeItem(name); } catch {}
   }] as const;
-}
-
-function ProjectRow({ project }: { project: Overview["projects"][number] }) {
-  return (
-    <Link href={`/intelligent-developer/${project.id}`} className="block border-b border-white/10 py-5 hover:bg-white/[0.025]">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h3 className="min-w-0 max-w-2xl break-words font-medium">{project.title}</h3>
-        <Status project={project} />
-      </div>
-      <p className="mt-2 text-xs text-zinc-400">Intelligent Developer · {when(project.latest?.created_at ?? project.updated_at)}</p>
-      {project.latest && project.latest.author !== "owner" && <p className="mt-2 line-clamp-2 break-words text-sm text-zinc-400">{project.latest.body.replace(/[#*`>|]+/g, "")}</p>}
-    </Link>
-  );
-}
-
-/** On Katie's home page: the projects that wait for the owner, and what was finished in the last day. */
-export function IntelligentDeveloperAttention() {
-  const { data } = useResource<Overview>(API, 60_000);
-  return <>{data?.projects.filter((project) => !project.is_test && (project.status === "waiting"
-    || (project.status === "completed" && Date.now() - Date.parse(project.finished_at ?? "") < 86_400_000))).map((project) => <ProjectRow key={project.id} project={project} />)}</>;
 }
 
 function Assign() {

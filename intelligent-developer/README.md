@@ -46,8 +46,8 @@ repository and commit, and would take them for its own.
 Deploy one exact commit with the Vercel API (`POST /v13/deployments`, target `production`, no `gitMetadata`) and these files:
 
 - `package.json`, `api/index.mjs` and `public/robots.txt` as they are in that commit;
-- `vercel.json` as it is in that commit, with `"installCommand": "sh install.sh"` added;
-- `install.sh`:
+- `vercel.json` as it is in that commit, with `"buildCommand": "sh build.sh"` added (an install command is not used for functions);
+- `build.sh`:
 
   ```sh
   set -e

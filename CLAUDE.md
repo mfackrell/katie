@@ -64,6 +64,8 @@ planning), and stay in force until the owner changes them.
   URL; deleting a hook revokes every copy of its URL (a person confirms). To replace the release phase's hook: create a
   new hook, replace the variable with only its URL, make one production deployment as in step 4, then delete the old
   hook.
+- Intelligent Developer's runtime (`intelligent-developer/`) is a separate Vercel project that no push deploys; see
+  `intelligent-developer/README.md`, "Deploying".
 - Schema changes go only through `supabase/migrations/` and the `migrate-and-deploy` workflow. A new migration must sort
   after every migration on `main` when it merges: the production audit refuses for good every unapplied file that sorts
   at or before the newest applied one, and with it every later production migration. `ci` checks this against `main`
