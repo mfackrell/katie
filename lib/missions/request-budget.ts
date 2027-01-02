@@ -66,7 +66,7 @@ export function composedInputLimit(claim:Claim):number {
 export function missionOutputLimit(claim:Claim,input:string):number {
  if(typeof claim.job.payload?.specificationPatchBaseHash==='string'||claim.job.role==='revise'&&typeof claim.job.payload?.revisionPatchBaseHash==='string')return 3000;
  if(['compose','revise'].includes(claim.job.role)){
-  if(claim.mission.project_kind==='specification'&&(claim.mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game')return (claim.mission.project_evidence as {specificationBudget?:{version?:number}})?.specificationBudget?.version===2?10000:16000;
+  if(claim.mission.project_kind==='specification'&&(claim.mission.project_evidence as {projectProfile?:string}|null)?.projectProfile==='game')return (claim.mission.project_evidence as {specificationBudget?:{version?:number}})?.specificationBudget?.version===2?10000:LARGEST_MISSION_TEXT;
   // The text of a plan repeats its final browser contract in the last milestone, so it is longer than the size that is
   // counted for it. specificationRetryOutputLimit offers this only where usage is no limit.
   if(claim.mission.project_kind==='specification')return 12000;
@@ -177,6 +177,10 @@ export function missionAttemptTimeout(deadline:number,outputTokens:number,now=Da
 }
 /** Room to think, on top of the room for the text: a model that reasons spends both out of one limit, the thought first. */
 export const THINKING_ROOM=12_000,PATCH_THINKING_ROOM=4_000;
+/** No answer of a mission is longer than this, its thought included. The spending ceiling of a project holds an open call at
+ * the price of such an answer (project_call_cost), so a larger one needs a migration that holds more. */
+const LARGEST_MISSION_TEXT=16_000;
+export const LARGEST_MISSION_REPLY=LARGEST_MISSION_TEXT+THINKING_ROOM;
 const LEAST_THINKING_ROOM=2_000;
 /** OpenAI's reasoning models. In a request that names no effort they answer without any thought. */
 const reasons=(provider:string,model:string)=>provider==='openai'&&/^(?:gpt-(?:[5-9]|[1-9]\d)|o[1-9])/i.test(model)&&!/chat/i.test(model);
