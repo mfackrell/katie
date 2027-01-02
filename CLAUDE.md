@@ -2,11 +2,12 @@
 
 ## Standing directives from the owner
 
-These were given by the owner on 2026-12-20 and stay in force until the owner changes them.
+These were given by the owner on 2026-12-20, changed by the owner on 2027-01-01 (spending ceiling, two corrections, lean
+planning), and stay in force until the owner changes them.
 
-- **Do not bring up money with the owner.** Do not mention, ask about or report costs, budgets, prices, spending or
-  limits unless the owner asks. This applies to every coding project, not only this one. Keep tracking usage in the
-  ledgers and records as before; tracking is wanted, talking about it is not.
+- **Do not bring up money with the owner,** except where a project reaches its spending ceiling: then say once what was spent,
+  the ceiling, and how to raise it. Otherwise do not mention, ask about or report costs, budgets or prices unless the owner
+  asks. Keep tracking usage in the ledgers and records.
 - **The owner does not approve Developer Orchestrator work.** Delivery plans are committed on the owner's standing
   authorization (`developer_standing_authorizations`, see `docs/developer-orchestrator/general-delivery.md`). Do not
   send the owner approval requests for Developer Orchestrator deliveries, and do not build flows that wait for one.
@@ -14,9 +15,17 @@ These were given by the owner on 2026-12-20 and stay in force until the owner ch
   objective a clarification changed), its scope approval and the delivery plans that follow ("Standing
   authorization" in that document). Questions about the requirements still go to the owner; a guest's or a managed
   agent's project is decided as before, and so are a provider trial's financial authority and scope approval. No new
-  trial or benchmark project can be created.
-- **Monetary limits never stop a Developer Orchestrator project.** Usage is metered and recorded; a limit that would
-  stop a covered project is a defect to fix in the general mechanism, not something to ask the owner about.
+  trial or benchmark project can be created. Spending above a project's ceiling is the one thing that always needs the
+  owner's own words, with an amount.
+- **Each project has one spending ceiling, $5 unless the owner says otherwise.** It counts everything the project spent and
+  has reserved, over every mission, task, run and restart; at the ceiling the work is saved and the project stops
+  (`project_spending_hold`, "One spending ceiling for the whole project" in the same document). Never raise it, start work
+  around it, or add a second count. Every other recorded figure (tokens, a worker's share, a stage) is a record; one that
+  stops a covered project is a defect to fix in the general mechanism.
+- **Planning and repairs end after two corrections.** One author writes the plan and one independent reviewer judges it; two
+  corrections that do not settle it, or two repairs that do not solve the same cause, stop the project with its checkpoint and
+  what is still open. The counts belong to the project (`project_org_plan_corrections`, `unsolvedProblem`). Only the owner's
+  words lift the stop of a plan. Do not add planners, reviewers, managers or recovery layers.
 - **The same failure is never repeated under unchanged conditions.** One automatic retry, because the first failure may
   be transient. After the second identical one the project stands still: its status is `blocked` with the blocker, the
   last progress and the next action, the owner is told once, and nothing is spent. A release that changed the failed

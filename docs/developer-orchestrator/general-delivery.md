@@ -164,7 +164,7 @@ No model is called, the session says `decidedBy: application`, and the project e
 |---|---|---|
 | The opening | while `project_org_plan_gap` names something, from the first scheduling of the project on, and again when the request changed or a needed worker is gone | the saved plan, or a plain one when there is none; an appointment for each role that nobody can carry, first from the project's own team; `ready`. Every appointed worker stays |
 | The contract of saved work | when a research, specification or assessment assignment can run and has no contract, and once more when it came back to its manager; also for the correction of a coding report that its independent review returned | the saved instruction, worker, capability and time, with an estimate of at most half of the time that is left |
-| The word to go on | before the coding package is ordered, once the manager was heard about the present step: it had the result of its own organization work before it and ordered more, or its last answer about research or specification was refused. Work it ordered is done first, and what came up since is put to it first | `ready`; an open question put to the manager goes one level up first |
+| The word to go on | during research and specification, as long as no exception is open with the manager and no work of its own was ordered; before the coding package is ordered, once the manager was heard about the present step: it had the result of its own organization work before it and ordered more, or its last answer about research or specification was refused. Work it ordered is done first, and what came up since is put to it first | `ready`; an open question put to the manager goes one level up first |
 
 Work that a lead ordered goes on as its lead ordered it. The application gives no order and replaces none, and between the
 orders of one decision it decides nothing, as nobody is asked there (`project_org_orders_continue`). An order that waits for a
@@ -172,9 +172,10 @@ worker whose time ended, or whose agent was archived, ends like one that was rep
 every pass, before anyone could be appointed. The same order again is refused, so its lead is not asked in every pass. When a
 worker is missing as the next version of a refused plan is due, it is appointed first (`project_org_plan_step`).
 
-The managers keep everything that needs judgment. The Director is asked after the research and may change its plan and its
-organization in any decision; its plan is part of the request of every phase that follows. What follows a specification needs no
-manager: an approved plan is saved, and a refused one is revised. The coding package, its evaluation and its repairs are never
+The managers keep everything that needs judgment. New words of the owner are planned for by the Director, an exception goes to
+it, and it orders the coding package. A phase in which none of this is open has nothing to decide, so nobody is asked
+(`20270101150000_planning_ends.sql`). What follows a specification needs no
+manager: an approved plan is saved, and a refused one is corrected. The coding package, its evaluation and its repairs are never
 decided by the application. When the application appoints a worker or gives
 a contract while the manager is also to be asked, because of the result of its own analysis or of a question that came up since its
 last session, the manager is asked afterwards.
@@ -183,8 +184,14 @@ so a Director that never orders it is asked at that pace, not in every pass.
 
 An assignment keeps the model it was given. The first call of a project's assignment routes; later calls, continuations and
 revisions take the model of its last completed call from the ledger (`mission_model_selection`), and it is chosen again only when
-that call failed or the model is no longer admitted. The versions of a specification are one assignment and its reviews another, so
-a reviewer never takes over the writer's model.
+that call failed or the model is no longer admitted. Which assignments share a choice is said in one place
+(`mission_selection_assignments`): the plan, its corrections and the Director's decisions are one author for the whole project, and
+all its reviews one reviewer. So a project chooses its author and its reviewer once, and a reviewer never takes over the author's
+model. The work of every other phase shares a choice only inside its own mission.
+
+The research of a covered project is one report (`singleReport` in lib/missions/worker.ts): one researcher writes it, another worker
+reviews it, and only a report above its word limit is shortened by a model. Nobody plans the research, divides it, or writes its
+findings a second time, and its reviewer gets the report once.
 
 A specification is checked by code before its review, and a refusal names every defect with its field (`planProblems`). A covered
 project's writer answers a refusal, of the code or of the reviewer, with edits of the named places
@@ -266,7 +273,27 @@ above): the plan bounds each run, and a run that uses it up is followed by the n
 limit. The server asks the same function where it would refuse a request first (`lib/missions/request-budget.ts`,
 `lib/projects/organization.ts`).
 
-### What a contract states by itself
+One figure stops a covered project: its spending ceiling (next section).
+
+### One spending ceiling for the whole project
+
+Every project has a ceiling in dollars for everything it spends, from its research to its release
+(`20270101140000_project_spending_ceiling.sql`, `project_spending_ceilings`). A project without an own amount has $5.
+
+- **What counts** (`project_spending`): every settled call at its recorded price, and every open reservation at the most it can
+  cost, over all missions, tasks, coding runs, plans and restarts. A call whose model has no verified price is counted at a
+  conservative price, never at nothing.
+- **No call starts beyond it.** The reservation of a mission's call, the admission of a coding run and each of its requests ask for
+  the room that is left (`project_spending_hold`) under the lock that every reservation takes, so two workers cannot use the same
+  dollar. A new plan, mission, task, run or reviewer starts no new count.
+- **What happens at the ceiling.** The running step ends at its next request, its work is saved as at every other end of a run, and
+  the project is `blocked` with what it spent, the ceiling and how it goes on. The owner is told once. No schedule, release, recovery
+  or standing authorization takes it up again.
+- **Only the owner raises it,** in the project's conversation and with an amount ("raise the spending limit to $8"). "Continue", an
+  answer or an amendment does not. The change is recorded as `spending_authorized`
+  (`project_authorize_spending`). Provider trials and benchmark projects keep the dollar limits of their own.
+
+### 
 
 A decision is stored completely or not at all, so one wrong fact in one contract refused all of it. Leads were asked to copy
 or work out facts that the application already knows. `lib/projects/smart-completion.ts` now states them in every contract a
@@ -400,7 +427,7 @@ reads the repository before it writes (`lib/missions/specification-reading.ts`):
   of the default branch.
 - A model chooses up to twelve files from the names of the readable files, by directory. It gets the outcome and, where they
   exist, the earlier work's files, the plan and what its reviews found, the current review first. A second choice follows with
-  the first excerpts at hand. In a very large repository the list shows the directories and names closest to the assignment
+  the first excerpts at hand, unless the first answer says that it is complete. In a very large repository the list shows the directories and names closest to the assignment
   and counts the others, which can still be chosen.
 - The excerpts share 45,000 characters. A file that fits is shown completely; a longer one is shown around the wanted words,
   its declarations, routes and hooks, with the line numbers of the file. `layout` names what lies beside the files and counts
@@ -411,8 +438,8 @@ reads the repository before it writes (`lib/missions/specification-reading.ts`):
 - The reading is saved once for the mission (`mission_repository_readings`, `checkpoint_mission_repository_reading`,
   supabase/migrations/20261222100270_specification_reads_repository.sql), because the context of an admitted mission can no
   longer change. The writer, both reviews and the revision see this one reading, and a review a lead commissions is prepared
-  with it, so nobody judges a plan by another commit than the one it was written against. A mission that continues a refused
-  plan makes its own reading, for that plan and its findings.
+  with it, so nobody judges a plan by another commit than the one it was written against. A mission that corrects a refused
+  plan reads the same files as they are then, and those that the findings name, without asking a model which (`earlierChoice`).
 - The phase rule says what follows from it (`specificationPhaseRule`): every existing name in the plan comes from the reading,
   the earlier work or the request; every other name is new, and the plan says that this work creates it. It also says how the
   browser contract is executed: on the built application without network, sign-in or stored data, and on the deployment in a
@@ -682,6 +709,7 @@ another commit than the claimed release, or the run stops before it receives its
   by whichever way, the upkeep reads the project's row of recorded failures (`standsOnFailure` in
   lib/agents/development.ts, `repeatedFailures` in lib/projects/delivery-impediments.ts):
   - The first failure is followed at once by one retry.
+  - A cause that two repairs did not solve stops the project at its first such end, without another run.
   - The same failure a second time, also with others in between, or three runs in a row that changed nothing whatever
     they said, stops the project. The row belongs to the project: a new dispatch, plan, task, process or release does
     not start it again. A run that succeeded or brought the work forward does, except that new code cannot repair a
@@ -808,6 +836,21 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   it in the gateway.
 - Order of work on resume: verify the saved candidate first, repair only what
   the verifier reported, review the exact commit that passed verification.
+- **Each repair is a session of its own.** It starts with the requirements, the
+  failure, its evidence and what earlier repairs of the same cause tried, not
+  with the conversation that wrote the code. It can read every file and run
+  every command that it needs. What a command or a model may answer is bounded
+  (`shared-native-policy.mjs`), and so is the first request. Work starts with
+  medium reasoning effort; a second repair of the same cause gets high effort.
+- **Two repairs per cause, for the whole project.** A failure is named by its
+  cause: the check, and what it reported without values that differ by
+  occurrence. The count is in the checkpoint and in the project's row of failures, so no run,
+  assignment, plan or restart starts it again (`repairsPerCause` and
+  `unsolvedProblem` in `native-run-policy.mjs`). The second repair is told what
+  the first one changed and has to take another way. When the cause is still
+  there after it, the run ends with its checkpoint, and the project stops at once
+  (`standsOnFailure`) with the cause and both attempts. A failure of the testing
+  environment or of a provider is no repair and is never given to the developer.
 - **What is due when.** Development is complete with working code and tests, and
   nothing of a deployment is asked for: its worker, its reviewers and the manager
   who evaluates the package are told that evidence only a deployment can give is
@@ -848,10 +891,7 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
 - **One review per candidate.** A verified candidate gets one independent review
   of exactly that commit; a second one of the same commit had nothing new to
   decide. After a repair the new commit is verified and reviewed again.
-- **A repair remembers.** The writing worker keeps its conversation from the
-  implementation through every repair of a run (`resume` in
-  `shared-native-phase.mjs`), so it does not read the code again. Reviewers
-  always start with a clean one. A command that was repeated with the same output
+- **Reviewers start with a clean conversation,** as every repair does. A command that was repeated with the same output
   is shown to the model once (`withoutRepeatedOutputs`).
 - **Progress is measured.** A repair that changed only documentation while the
   work is still rejected is no progress (`nativeProgressIdentity`). A reviewer
@@ -924,7 +964,7 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
     request, which has a reservation and a place in the round of its own. The run's
     log names the provider's code for such an answer where it gave one. The free
     count of a request is asked again after any failure of the moment.
-  - *A command output reaches it.* 40,000 bytes instead of the SDK's 10,000 for
+  - *A command output reaches it.* 24,000 bytes instead of the SDK's 10,000 for
     an unknown model. When the conversation of a writing phase reaches
     `compactTokens`, the SDK replaces its older part by a summary, which costs
     one call. No notice may take the place of that summary, because it is all the
@@ -1793,14 +1833,22 @@ named here and below bound only a project whose usage is not merely recorded:
   mission each read-only target states its worker's saved input limit
   (`applicableContextLimits`).
 
-### A plan that its review refuses is revised
+### A plan that its review refuses is corrected twice
 
 A specification mission writes the plan, has it reviewed, revises it once with the findings and has the revision reviewed.
 When this second review refused the plan too, the mission ended, and nobody could go on: no decision of a manager changes the
 result of an ended mission, and a second start from the same saved plan was refused. The plan of a covered project of an
-organization (`project_usage_metered`) is now revised until its independent review approves it
-(`20261222100260_refused_plan_revised.sql`, `lib/projects/specification-recovery.ts`, `lib/missions/plan-revision.ts`).
+organization (`project_usage_metered`) is now corrected from its saved versions
+(`20261222100260_refused_plan_revised.sql`, `lib/projects/specification-recovery.ts`, `lib/missions/plan-revision.ts`), and its
+planning ends: approved, or after two corrections that did not settle it (`20270101150000_planning_ends.sql`).
 Every other project keeps every rule it has.
+
+- **Two corrections.** A correction is a revision, a version that starts from an earlier one, or another attempt at the form of the
+  same text. It failed when its review refused it or when it did not have the form of a plan. `project_org_plan_corrections` counts
+  them over every mission of the project since the owner last said something about it. After the second one the project is
+  `blocked` (`project_hold_failure`) with the points that are still open, in the words of the review or the check that refused
+  the plan, and the owner is told once. Every version and review is kept. What the owner says about the points starts the count
+  again; "continue" is good for one further correction. No release, schedule or standing rule takes the project up.
 
 - **The plan's next step comes before a manager.** `project_org_plan_step` runs first in the scheduler. When a specification
   mission ended without an approved plan, it ends the run of that mission (`project_org_revise_plan`: the run is marked
@@ -1827,7 +1875,7 @@ Every other project keeps every rule it has.
   not imagined. Inside its one step the writer of a covered project's plan has the tool `run_simulation`
   (`lib/missions/simulation.ts`): its own deterministic program runs in QuickJS, compiled to WebAssembly, in a thread
   without an environment. It gets the plan as data and has no host function, module, file, network, clock or randomness;
-  time (20 seconds), memory, output and the number of runs (eight) are bounded. The writer can search for scenarios with it
+  time (20 seconds), memory, output and the number of runs (four, `SIMULATION_LIMIT`) are bounded, because each run repeats the conversation. The writer can search for scenarios with it
   and correct them. Its last program that defines `check(specification)` is saved beside the plan and stays in use for every
   later correction and version.
 - **Exactly the plan that is handed over is checked.** The application runs that check on the validated text, and a second
@@ -1846,8 +1894,7 @@ Every other project keeps every rule it has.
   The instructions of the review are unchanged, and each version is reviewed completely and independently. An answer of the
   reviewer that cannot be used is asked for once more with the reason before the mission ends.
 - **An unchanged version is no version.** A text that a review has already refused is not reviewed again. Its writer is told
-  that it is identical and has the findings once more. After the third such answer the mission ends, and the next one starts
-  with that reason. A text that was refused before the owner added something may be right now, so it is reviewed again.
+  that it is identical and has the findings once more. Each such answer is a failed correction. A text that was refused before the owner added something may be right now, so it is reviewed again.
 - **A word limit of the product is none of the plan.** "An answer of at most 40 words" in the outcome is a requirement the
   plan has to contain; the plan itself is measured by its characters (`measureResult`).
 - **What a request leaves out.** The twelve newest reviews are handed over. When a request would pass its limit, the reviews
@@ -1856,12 +1903,9 @@ Every other project keeps every rule it has.
   under review and its newest review are complete; only a review longer than the whole remaining room is shortened, finding
   by finding. The evidence of the managers is a different case: as the last resort, after all history, the finished texts of
   the plan's mission are named by reference, because no manager decides about them.
-- **The pause.** It spaces repetitions, so only the like of it counts
-  (`20261222110900_plan_pause_counts_repetitions.sql`): a version that the review refused counts the refusals before it, and
-  one that ended in any other way counts from the last refused version on. The first two are followed by the next version at
-  once. From the third on it waits 5 minutes, doubling to one hour (`nextPlanAt` of the run). An answer, an amendment, more
-  context or a note of the owner ends the pause and starts the count again. "Continue" does not: the project is running, so
-  there is nothing to continue.
+- **An interruption.** When a worker failed, no provider answered or the window passed, the plan goes on from its saved state after
+  a pause of 5 minutes (`nextPlanAt` of the run). The same interruption again, or a third one in a row, stops the project like an
+  unsettled plan. An answer, an amendment, more context or a note of the owner ends the pause.
 - **The owner's resume.** A project whose plan mission the owner stopped, or whose time passed while the project was paused,
   goes on with the next version of the plan when the owner resumes it. It never does so by itself: a stop of the owner holds.
   Between two versions a resume, like everything else the owner says, ends the pause.
@@ -1871,7 +1915,7 @@ Every other project keeps every rule it has.
   the jobs of the old one that still waited (`20261222100280_replaced_plans_are_over.sql`). The final assessment shows the
   managers every open job, and one of an earlier phase could not be placed there.
 - **What the owner reads.** The project stays running, and the page and the conversation say what happens: "The independent
-  review found open points in the plan. The plan is revised with them now. All finished work is kept.", and while the next
+  review found open points in the plan. The plan is corrected with them now. All finished work is kept.", and while the next
   version is written: "The next version of the plan is being written with everything its reviews found."
 
 ## 7. Deployed acceptance
