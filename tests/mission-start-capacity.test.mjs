@@ -88,7 +88,7 @@ const writes=(profile,summary)=>(claim,input)=>{
 const summaryOf=text=>JSON.parse(text).summary;
 const retryText='Repairing the saved validation failure with its rejected draft and actionable feedback.';
 // What is kept of a draft that lacks only room.
-const SAVED=['rejectedSpecification','specificationCharacters','specificationValidationFeedback','startCapacity'];
+const SAVED=['refusedForms', 'rejectedSpecification','specificationCharacters','specificationValidationFeedback','startCapacity'];
 
 for(const profile of Object.keys(profiles))for(const role of roles){
  test(`${profile}, ${role}: a draft that fits its starts is committed after one measurement of the complete plan`,async()=>{
@@ -312,7 +312,7 @@ for(const [name,fault] of Object.entries(faults))test(`${name} is tried once mor
   const run=start({profile});run.answer=()=>large();
   assert.equal((await run.pass(writes(profile,'A large plan'))).p_status,'queued');
   const again=await run.pass(fails);assert.deepEqual([again.p_status,again.p_mission_status,again.outcome,run.job.attempts],['queued',null,'retrying',2],profile);
-  for(const key of SAVED)assert.deepEqual(again.p_result[key],rejected(profile,'A large plan')[key],key);
+  for(const key of SAVED)assert.deepEqual(again.p_result[key],{...rejected(profile,'A large plan'),refusedForms:1}[key],key);
   // The third attempt is the last one, whatever ends it.
   const other=structuredClone({job:run.job}),ends=async write=>{Object.assign(run.job,structuredClone(other.job));run.answer=plan=>plan.summary==='A shorter plan'?small:large();return run.pass(write);};
   assert.equal(summaryOf((await ends(writes(profile,'A shorter plan'))).p_result.text),'A shorter plan');
