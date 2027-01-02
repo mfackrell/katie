@@ -289,8 +289,11 @@ Every project has a ceiling in dollars for everything it spends, from its resear
 - **What happens at the ceiling.** The running step ends at its next request, its work is saved as at every other end of a run, and
   the project is `blocked` with what it spent, the ceiling and how it goes on. The owner is told once. No schedule, release, recovery
   or standing authorization takes it up again.
+- **While other work of the project still runs,** the refused step only waits: those answers are paid for, and their reservations
+  shrink when they end. The project stands still once nothing runs and there is still no room.
 - **Only the owner raises it,** in the project's conversation and with an amount ("raise the spending limit to $8"). "Continue", an
-  answer or an amendment does not. The change is recorded as `spending_authorized`
+  answer or an amendment does not. "Continue" works again only when open reservations cost less than they held and the refused
+  step fits below the same ceiling. The change is recorded as `spending_authorized`
   (`project_authorize_spending`). Provider trials and benchmark projects keep the dollar limits of their own.
 
 ### 
@@ -849,8 +852,14 @@ Tests: `tests/run-without-record-postgres.test.mjs`, `tests/run-without-record.t
   `unsolvedProblem` in `native-run-policy.mjs`). The second repair is told what
   the first one changed and has to take another way. When the cause is still
   there after it, the run ends with its checkpoint, and the project stops at once
-  (`standsOnFailure`) with the cause and both attempts. A failure of the testing
-  environment or of a provider is no repair and is never given to the developer.
+  (`standsOnFailure`) with the cause and both attempts. What the complete suite
+  finds counts for the repair before it. A repair after which the cause breaks
+  fewer scenarios or places than ever before was not in vain, and a passed review
+  settles every finding before it. The one further attempt after a release that
+  changed the check, or after the owner's "continue", is recorded with its repairs,
+  so a run that ended for another reason neither uses it up nor repeats it. A
+  failure of the testing environment or of a provider is no repair and is never
+  given to the developer.
 - **What is due when.** Development is complete with working code and tests, and
   nothing of a deployment is asked for: its worker, its reviewers and the manager
   who evaluates the package are told that evidence only a deployment can give is
@@ -1844,7 +1853,8 @@ planning ends: approved, or after two corrections that did not settle it (`20270
 Every other project keeps every rule it has.
 
 - **Two corrections.** A correction is a revision, a version that starts from an earlier one, or another attempt at the form of the
-  same text. It failed when its review refused it or when it did not have the form of a plan. `project_org_plan_corrections` counts
+  same text. It failed when its review refused it or when it did not have the form of a plan; an attempt without an answer (a provider, a
+  lost worker) is none. `project_org_plan_corrections` counts
   them over every mission of the project since the owner last said something about it. After the second one the project is
   `blocked` (`project_hold_failure`) with the points that are still open, in the words of the review or the check that refused
   the plan, and the owner is told once. Every version and review is kept. What the owner says about the points starts the count

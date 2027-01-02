@@ -109,6 +109,10 @@ test('an attempt at the form of a plan is a correction of it, and a plan whose r
   await ended(db, ids, {jobs: [{role: 'compose', status: 'failed', attempts: 2, result: form('Scenario 3 has no start.')}]});
   assert.equal((await pass(db, ids)).status, 'running');
   assert.deepEqual(await corrections(db, ids), {failed: 1, allowed: 2});
+  // A provider that did not answer, or a lost worker, used an attempt as well; only the refused answers count.
+  await ended(db, ids, {jobs: [{role: 'compose', status: 'failed', attempts: 3, result: {...form('Scenario 3 has no start.'), refusedForms: 1, detail: 'Provider unavailable'}}]});
+  assert.equal((await pass(db, ids)).status, 'running');
+  assert.deepEqual(await corrections(db, ids), {failed: 1, allowed: 2});
   await ended(db, ids, {corrects: true, status: 'completed', jobs: [{role: 'compose'}, {role: 'review', result: {verdict: 'pass', checks: []}}]});
   const p = await pass(db, ids, 'The plan names a path outside its area');
   assert.equal(p.status, 'blocked');
@@ -132,6 +136,7 @@ test('work on the plan that is interrupted in the same way twice stops, and anot
   assert.equal((await goOn(db, ids)).status, 'running');
   await ended(db, ids, lost('Provider unavailable, request 11aa22bb33'));
   assert.equal((await pass(db, ids)).status, 'blocked', 'the continue was good for one attempt');
+  assert.deepEqual(await corrections(db, ids), {failed: 0, allowed: 2}, 'and for no further correction');
 
   const other = await planning(db, {});
   for (const [i, detail] of ['Provider unavailable', 'The execution window ended', 'The database was not reachable'].entries()) { await ended(db, other, lost(detail)); p = await pass(db, other); assert.equal(p.status, i < 2 ? 'running' : 'blocked', detail); }

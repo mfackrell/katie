@@ -828,6 +828,13 @@ test('specification admission denial preserves the previous rejected draft witho
  assert.equal(committed.p_result.rejectedSpecification,'new exact draft');
  assert.equal(committed.p_result.specificationValidationFeedback,'new feedback');
  assert.equal(committed.p_status,'failed');
+ // Only an answer that was refused for its form is counted as one, over every attempt; a provider that fails is not.
+ assert.equal(committed.p_result.refusedForms,1);
+ j.result={...j.result,refusedForms:1};claimed=false;
+ await load('@/lib/missions/worker').runMissionBatch(async()=>{throw new MissionModelFailure('Invalid game specification',{rejectedSpecification:'third draft',specificationValidationFeedback:'more feedback',specificationCharacters:11});});
+ assert.equal(committed.p_result.refusedForms,2);claimed=false;
+ await load('@/lib/missions/worker').runMissionBatch(async()=>{throw Error('fetch failed');});
+ assert.equal(committed.p_result.refusedForms,1);
 });
 
 

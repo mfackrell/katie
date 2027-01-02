@@ -125,6 +125,24 @@ test('a project at its ceiling stands still with its work and is taken up by not
   assert.equal((await claimAssignment(db))?.job.id, claim.job.id, 'the assignment that waited goes on');
 });
 
+test('while other work of the project runs, the refused step waits; the stop ends when there is room for that step again', async () => {
+  const {db, ids, claim, row} = await working();
+  await spend(db, ids, 4.4);
+  assert.equal(await reserve(db, claim, 60000), true);           // the answer that is on its way can cost $0.47
+  assert.ok(await hold(db, ids, 300000), 'there is no room now');
+  assert.equal((await project(db, ids.project)).status, 'running', 'an answer that is paid for is not thrown away');
+  await db.query('select public.commit_mission_work($1,$2,$3,$4,$5)', [claim.job.id, claim.job.lease, '{"detail":"x"}', '[]', 'waiting_external']);
+  assert.ok(await hold(db, ids, 300000));
+  assert.equal((await project(db, ids.project)).status, 'blocked', 'nothing else runs, and the reservation is still open');
+  const goOn = () => scalar(db, 'select public.project_retry_held_failure($1,$2,$3) r', [ids.project, row.actor_id, row.chat_id]);
+  assert.equal(await goOn(), null);
+  await stored(db, `update public.mission_calls set status='completed',actual_tokens=1000,provider_receipt='{"version":1,"receipt":{"usage":{"input_tokens":1000,"output_tokens":0}}}' where job_id=$1 and status='reserved'`, [claim.job.id]);
+  assert.equal(await hold(db, ids, 1), null); assert.ok(await hold(db, ids, 2000000), 'not for a step that costs more');
+  const back = await goOn();
+  assert.deepEqual([back.status, back.impediment, await scalar(db, 'select public.project_spending_ceiling($1)::int c', [ids.project])], ['running', null, 5 * DOLLAR]);
+  assert.equal((await told(db, row)).length, 1);
+});
+
 test('no coding run starts with too little left for a request; a paused project stays paused and a repeated failure keeps its reason', async () => {
   const {db, ids, row} = await working();
   await stored(db, `insert into public.benchmark_native_spending_approvals(id,owner_id,actor_id,chat_id,account_id,repository,model,protocol_digest,max_tokens,deadline,project_id,mission_assignment_id,task_id,developer_authority)

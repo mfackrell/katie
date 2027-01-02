@@ -37,8 +37,8 @@ export function nativeProgressIdentity(listing,tree,allowedPaths=[]){
 // neither this controller nor recovery can grant authority or mutate accounting.
 // `repairHistory`: every recorded repair of the project, from earlier runs, plans, assignments and missions. A problem that
 // `repairsPerCause` repairs did not solve ends the run. `furtherAttempt`: the recorded change of the failed part, or the
-// owner's "continue", that is good for exactly one more repair of such a problem.
-export async function executeNativeDevelopmentLifecycle({recovery,runPhase,commitCandidate,verifyCandidate,completeVerification=null,maxRepairIterations=Infinity,onCompleted=()=>{},candidateIdentity=head=>head,progressIdentity=null,onIteration=()=>{},bounds=null,deadline=null,observations=[],freshAuthority=false,repairHistory=[],furtherAttempt=false,describeChange=async()=>'',testChanges=async()=>[]}){
+// owner's "continue", that is good for exactly one more repair of such a problem; its repairs carry its name in the record.
+export async function executeNativeDevelopmentLifecycle({recovery,runPhase,commitCandidate,verifyCandidate,completeVerification=null,maxRepairIterations=Infinity,onCompleted=()=>{},candidateIdentity=head=>head,progressIdentity=null,onIteration=()=>{},bounds=null,deadline=null,observations=[],freshAuthority=false,repairHistory=[],furtherAttempt=null,describeChange=async()=>'',testChanges=async()=>[]}){
  const visualFindings=review=>review?.visualEvidence?.passed===false?review.visualEvidence.profiles.filter(p=>!p.passed||p.comparison?.regression).flatMap(p=>[
   'Visual '+p.id+': '+(p.passed?'pass: ':'changes requested: ')+p.findings,
   ...(p.comparison?['Visual comparison '+p.id+': '+(p.comparison.regression?'regression: ':'no regression: ')+p.comparison.findings]:[])
@@ -50,7 +50,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,runPhase,commi
  let candidateHead=recovery?.completedCheckpointSha,verification=saved.verification,first=saved.initialReview??saved.review;
  let decision=saved.review,repairPerformed=saved.repairPerformed===true,repairVerification=saved.repairVerification??null;
  let iteration=saved.adaptiveRepair?.iteration??0;
- const history=[...repairHistory],repairedHere=new Set();
+ const history=[...repairHistory];
  let resumedRepair=recovery?.phase==='repair'&&(saved.adaptiveRepair?.version!==2||saved.adaptiveRepair?.pendingRepair?.iteration===(saved.adaptiveRepair.iteration+1));
  let nextAction=saved.adaptiveRepair?.version===2?saved.adaptiveRepair.nextAction:null;
  // A stop without progress is final for the authority that recorded it: the same authority never
@@ -135,7 +135,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,runPhase,commi
   const {before,source,priorFindings,causes:told}=pendingRepair;
   const current=currentReview(),causes=candidateCauses(verification,current);
   const sourceHash=await candidateIdentity(candidateHead),outstandingFindings=findingsOf(current);
-  const evidence={iteration,candidateHead,sourceHash,verification,review:current??undefined,before:{head:before.head,...(told?{causes:told}:{})},causes,
+  const evidence={iteration,candidateHead,sourceHash,...(furtherAttempt?{furtherAttempt}:{}),verification,review:current??undefined,before:{head:before.head,...(told?{causes:told}:{})},causes,
    approach:report.slice(0,NATIVE_RUN_POLICY.stopSummaryLimit/2),change:before.head===candidateHead?'':await describeChange(before.head,candidateHead),
    outstandingFindings,resolvedFindings:priorFindings.filter(f=>!outstandingFindings.includes(f)),newFindings:outstandingFindings.filter(f=>!priorFindings.includes(f)),reason:current?.verdict==='pass'&&verification.passed?'verified':'repair_required'};
   // A record that an interrupted run had already made is not made twice.
@@ -156,7 +156,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,runPhase,commi
   else if(repairVerification&&verification.passed)repairVerification={...repairVerification,after:{head:candidateHead,passed:true}};
  };
  if(!nextAction)nextAction=!['repair','review','final-review'].includes(recovery?.phase)?'implementation':saved.verification?.pending?'verification':recovery.phase;
- if(pendingRepair?.iteration===iteration&&['repair','complete'].includes(nextAction)){await finishRepairReview();publish();}
+ if(pendingRepair?.iteration===iteration&&nextAction==='repair'){await finishRepairReview();publish();}
  // Resuming from a checkpoint: stored verification may come from an older verifier, so the
  // restored candidate is verified again, without any model call, before anything paid. Not where the checkout already
  // holds an unfinished repair of it: that is neither the candidate nor a new one, so the repair is finished first.
@@ -185,18 +185,20 @@ export async function executeNativeDevelopmentLifecycle({recovery,runPhase,commi
  }
  if(nextAction==='final-review'){
   decision=await review('final-review');first??=decision;
-  nextAction=decision.verdict==='pass'&&verification?.passed?'complete':'repair';publish();await finishRepairReview();publish();
+  nextAction=decision.verdict==='pass'&&verification?.passed?'complete':'repair';publish();
  }
+ // What the complete suite finds belongs to the repair that it follows, so the record of that repair is made after it.
  await complete();
+ if(pendingRepair?.iteration===iteration){await finishRepairReview();publish();}
  while(decision?.verdict!=='pass'||!verification?.passed){
   if(verification?.kind==='infrastructure')throw Error('NATIVE_VERIFICATION_INFRASTRUCTURE: trustworthy tests unavailable');
   if(iteration>=maxRepairIterations){publish({stopReason:'management_correction_required'});throw Error('NATIVE_MANAGEMENT_CORRECTION_REQUIRED: independent findings preserved for the responsible manager');}
   // A review of an older head says nothing about this candidate.
   const source=await candidateIdentity(candidateHead),current=currentReview(),causes=candidateCauses(verification,current),inVain=repairsInVain(history);
   // An interrupted repair is finished first: it is already counted as the repair that it is.
-  const spent=resumedRepair?null:causes.find(({id})=>(inVain.get(id)?.failed??0)>=NATIVE_RUN_POLICY.repairsPerCause&&!(furtherAttempt&&!repairedHere.has(id)));
+  const further=id=>Boolean(furtherAttempt)&&!history.some(entry=>entry.furtherAttempt===furtherAttempt&&entry.before?.causes?.some(cause=>cause.id===id));
+  const spent=resumedRepair?null:causes.find(({id})=>(inVain.get(id)?.failed??0)>=NATIVE_RUN_POLICY.repairsPerCause&&!further(id));
   if(spent)stop('no_meaningful_progress','application',spent.label+(spent.said?' ('+spent.said+')':''));
-  for(const {id} of causes)repairedHere.add(id);
   nextAction='repair';
   const priorFindings=findingsOf(current);
   const before={head:candidateHead,passed:verification.passed};
@@ -204,7 +206,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,runPhase,commi
   const earlier=earlierRepairsText(causes,inVain);
   const findings=recovery?.phase==='repair'&&saved.adaptiveRepair?.version!==2&&iteration===(saved.adaptiveRepair?.iteration??0)?recovery.reviewFindings:
    (current&&current.verdict!=='pass'?'Independent review findings:\n'+findingsFor(current)+'\n':'')+'Trusted deterministic verification:\n'+verificationRepairText(verification)+(earlier?'\n\n'+earlier:'');
-  pendingRepair={iteration:iteration+1,before,source,priorFindings,causes:causes.slice(0,32).map(({id})=>id)};publish({continueReason:'actionable_engineering_defects'});
+  pendingRepair={iteration:iteration+1,before,source,priorFindings,causes:causes.slice(0,32).map(({id,size})=>({id,size}))};publish({continueReason:'actionable_engineering_defects'});
   // A problem that an earlier repair did not solve is worth more thought than one that nobody has looked at yet.
   report=String((await paid('repair',findings,{escalated:Boolean(earlier)}))?.report??'');resumedRepair=false;iteration++;repairPerformed=true;
   candidateHead=await commitCandidate('native: checkpoint bounded repair');
@@ -217,8 +219,7 @@ export async function executeNativeDevelopmentLifecycle({recovery,runPhase,commi
   nextAction='final-review';publish();
   decision=await review('final-review');
   nextAction=decision.verdict==='pass'&&verification.passed?'complete':'repair';
-  publish();await finishRepairReview();publish();
-  await complete();
+  publish();await complete();await finishRepairReview();publish();
  }
  if(reviewRepair)reviewRepair={...reviewRepair,after:{head:candidateHead,verdict:decision.verdict}};
  const result={candidateHead,review:first,finalReview:decision,repairPerformed,repairVerification,reviewRepair,repairIterations:iteration};

@@ -531,7 +531,7 @@ const text=body=>JSON.stringify(body.input);
 if(sdk)test('with the real SDK, a worker reasons, reads a long output whole, survives a cut reply, summarizes a long conversation and starts again after an empty round',async()=>{
  const {home,state,root}=workspace();
  // One letter more than the worker is given of an output would lose its middle.
- const long="node -e \"process.stdout.write('A'.repeat(15000)+'MIDDLE'+'B'.repeat(15000))\"";
+ const long="node -e \"process.stdout.write('A'.repeat(11000)+'MIDDLE'+'B'.repeat(11000))\"";
  const script=[
   ()=>reply([reasoning(1),command(1,long)],usageOf(12000,900,800)),
   ()=>reply([message('a file that is far too long')],usageOf(20000,32000,2000),{cut:true}),
@@ -552,7 +552,7 @@ if(sdk)test('with the real SDK, a worker reasons, reads a long output whole, sur
   assert.deepEqual(run.log.failures,[]);assert.equal(run.log.asked.length,script.length,'one provider call for every reply of the script');
   const asked=run.log.asked;
   for(const body of asked)assert.equal(body.reasoning?.effort,NATIVE_WORKER.effort.implementation,'every request reasons');
-  assert.ok(text(asked[1]).includes('A'.repeat(15000)+'MIDDLE'+'B'.repeat(15000)),'a long command output reaches the model whole');
+  assert.ok(text(asked[1]).includes('A'.repeat(11000)+'MIDDLE'+'B'.repeat(11000)),'a long command output reaches the model whole');
   assert.ok(asked[1].input.some(item=>item.type==='reasoning'),'the reasoning of the round is handed back');
   assert.ok(text(asked[2]).includes(NATIVE_REPLY_CUT_FOLLOW_UP)&&!text(asked[2]).includes('far too long'),'the session goes on after the cut reply');
   assert.ok(!asked[3].tools?.length&&text(asked[4]).includes('SUMMARY OF THE WORK SO FAR')&&!text(asked[4]).includes('MIDDLE'),'a summary replaces the older part of the conversation');
@@ -570,17 +570,17 @@ const options=(run,at,phase='implementation')=>{
   ...(phase==='implementation'?{sandboxMode:'danger-full-access',unchanged:async()=>false}:{})};
 };
 if(sdk)test('with the real SDK, a conversation that is too long to be summarized at once is summarized without its oldest outputs, and no notice becomes a summary',async()=>{
- // Twelve whole outputs in one reply: more than one request can hold, whether it goes on or asks for the summary.
- const output=n=>command(n,`node -e "process.stdout.write('OUTPUT-${n}-'+'x'.repeat(39000))"`),size=body=>Math.ceil(Buffer.byteLength(JSON.stringify(body))/4);
+ // Twenty-four whole outputs in one reply: more than one request can hold, whether it goes on or asks for the summary.
+ const output=n=>command(n,`node -e "process.stdout.write('OUTPUT-${n}-'+'x'.repeat(23000))"`),size=body=>Math.ceil(Buffer.byteLength(JSON.stringify(body))/4);
  for(const cut of [false,true]){
   const run=await gateway({count:(n,body)=>size(body),answer:(n,body)=>{const usage=usageOf(size(body),200,50);
-   return body.tools?.length?reply(n===1?Array.from({length:12},(_,i)=>output(i+1)):[message('Finished.')],usage):reply([message(cut?'half':'SUMMARY OF THE WORK SO FAR')],usage,{cut});}});
+   return body.tools?.length?reply(n===1?Array.from({length:24},(_,i)=>output(i+1)):[message('Finished.')],usage):reply([message(cut?'half':'SUMMARY OF THE WORK SO FAR')],usage,{cut});}});
   try{
    const result=await executeSharedNativePhase(options(run,workspace()));
    assert.equal(result.reviewMessage,'Finished.');assert.deepEqual(run.log.failures,[]);
    assert.equal(run.log.asked.length,3,'one reply, one summary, one reply: what is too long is asked of nobody');assert.ok(run.log.counted.length>3);
    const [,summarized,next]=run.log.asked;
-   assert.ok(!summarized.tools?.length&&!text(summarized).includes('OUTPUT-1-x')&&text(summarized).includes('OUTPUT-12-x'),'the oldest outputs are left out');
+   assert.ok(!summarized.tools?.length&&!text(summarized).includes('OUTPUT-1-x')&&text(summarized).includes('OUTPUT-24-x'),'the oldest outputs are left out');
    assert.ok(text(summarized).includes('Synthetic qualification only.'),'the request stays in view of the one who writes the handoff');
    assert.ok(text(next).includes('Synthetic qualification only.')&&!text(next).includes('Platform notice'));
    assert.ok(text(next).includes(cut?NATIVE_CONVERSATION_FULL_NEW_SESSION.trim():'SUMMARY OF THE WORK SO FAR'));

@@ -13,8 +13,9 @@ const hidden={code:'illegible-text',selector:'#model option:checked',element:'op
 const covered={code:'covered-control',element:'button Cell 1,0',detail:'Another element covers the control.'};
 
 // A lifecycle whose verifications are given in their order; the last one stays. Every repair makes another commit.
-function project(verifications,{reports=[],reviews=[],...options}={}){
- let commits=0,checks=0,repairs=0,reviewed=0;const phases=[],prompts=[],iterations=[],published=[],efforts=[];
+// Commits of different runs are different: `commits` is how many there were before.
+function project(verifications,{reports=[],reviews=[],commits=0,...options}={}){
+ let checks=0,repairs=0,reviewed=0;const phases=[],prompts=[],iterations=[],published=[],efforts=[];
  const run=(more={})=>executeNativeDevelopmentLifecycle({
   runPhase:async(phase,findings,given)=>{phases.push(phase);
    if(phase==='repair'){prompts.push(findings);efforts.push(given.escalated);return {report:reports[repairs++]??'Changed the page.'};}
@@ -40,7 +41,8 @@ test('a cause is the element and the kind of defect, not the number of reports, 
  assert.deepEqual(ids(hidden),ids({action:'expectText',selector:'#model option:checked',message:'locator.waitFor: Timeout 10000ms exceeded'}));
  assert.notDeepEqual(ids({code:'control-size',element:'button Cell 1,0',detail:'Control is 20x20px'}),ids(covered));
  const gate=(...failures)=>candidateCauses({passed:false,structured:{version:1,passed:false,platformFindings:[],stages:[{id:'typecheck',status:'failed',failures}]}});
- assert.equal(gate({file:'a.ts',line:3,code:'TS2345',message:'x'},{file:'a.ts',line:90,code:'TS2345',message:'y'}).length,1);
+ assert.equal(gate({file:'a.ts',line:3,code:'TS2345',message:'Argument 1 is no number'},{file:'a.ts',line:90,code:'TS2345',message:'Argument 2 is no number'}).length,1);
+ assert.equal(gate({file:'a.ts',line:3,code:'TS2345',message:'x'},{file:'a.ts',line:90,code:'TS2345',message:'y'}).length,2);
  assert.equal(gate({file:'a.ts',code:'TS2345'},{file:'b.ts',code:'TS2345'}).length,2);
 });
 
@@ -106,8 +108,45 @@ test('a review that names an earlier finding as still open counts like a failed 
  await assert.rejects(fresh.run(),/the independent review rejects the work/);assert.equal(fresh.phases.filter(phase=>phase==='repair').length,3);
 });
 
+test('what only the complete suite finds counts for the repair before it, and ends the run like every other failure',async()=>{
+ const passed={passed:true,detail:'passed'},suite={passed:false,structured:{version:1,passed:false,platformFindings:[],stages:[{id:'regression',status:'failed',failures:[{file:'tests/a.test.ts',message:'the total is wrong'}]}]}};
+ const l=project([passed],{completeVerification:async()=>suite});
+ await assert.rejects(l.run(),/Two repairs did not solve the same problem: tests\/a\.test\.ts/);
+ assert.equal(l.phases.filter(phase=>phase==='repair').length,2);assert.deepEqual(l.iterations.map(entry=>entry.reason),['repair_required','repair_required']);
+ // A run that ended before the suite answered: the next one asks the suite first and then records the repair.
+ let down=true;
+ const broken=project([passed],{completeVerification:async head=>head===sha(1)||!down?suite:{passed:false,inconclusive:true}});
+ await assert.rejects(broken.run(),/NATIVE_INFRASTRUCTURE_FAILED/);assert.equal(broken.iterations.length,0);
+ const saved=broken.published.at(-1);assert.equal(saved.adaptiveRepair.nextAction,'complete');down=false;
+ const again=project([passed],{completeVerification:async()=>suite});
+ await assert.rejects(again.run({recovery:{phase:'final-review',completedCheckpointSha:sha(2),lastCompleted:{...saved,verification:{...passed,head:sha(2)}}},freshAuthority:true}));
+ assert.equal(again.iterations[0].iteration,1);assert.equal(again.phases.filter(phase=>phase==='repair').length,1);
+});
+
+test('a repair after which a problem breaks less than ever before was not in vain; a passed review settles the findings before it',async()=>{
+ const wrong=(...scenarios)=>page(...scenarios.map(scenario=>({scenario,action:'expectText',selector:'#status',message:'Timeout'}))),passed={passed:true,detail:'passed'};
+ const fewer=project([wrong('a','b','c','d','e','f'),wrong('a','b','c','d'),wrong('a','b'),wrong('a'),passed]);
+ assert.equal((await fewer.run()).finalReview.verdict,'pass');
+ const stuck=project([wrong('a','b','c'),wrong('a','b'),wrong('b','c'),wrong('a','b')]);
+ await assert.rejects(stuck.run(),/Two repairs did not solve/);assert.equal(stuck.phases.filter(phase=>phase==='repair').length,3);
+ const reject=findings=>({verdict:'changes_requested',findings}),pass={verdict:'pass',findings:'verified'};
+ const first=project([passed],{reviews:[reject('a'),reject('b'),reject('c'),pass]});
+ assert.equal((await first.run()).finalReview.verdict,'pass');
+ const second=project([passed],{commits:10,reviews:[reject('d'),reject('e'),pass],repairHistory:first.iterations});
+ assert.equal((await second.run()).finalReview.verdict,'pass');
+});
+
+test('the further attempt belongs to one recorded change and is used once by each problem, whatever ends the runs in between',async()=>{
+ const first=project([page(hidden)]);await assert.rejects(first.run());
+ const further=project([page(hidden)],{commits:10});await assert.rejects(further.run({furtherAttempt:'change-1',repairHistory:first.iterations}),/Two repairs did not solve/);
+ assert.equal(further.phases.filter(phase=>phase==='repair').length,1);assert.equal(further.iterations[0].furtherAttempt,'change-1');
+ const history=[...first.iterations,...further.iterations];
+ const used=project([page(hidden)],{commits:20});await assert.rejects(used.run({furtherAttempt:'change-1',repairHistory:history}),/Two repairs did not solve/);assert.deepEqual(used.phases,['implementation']);
+ const next=project([page(hidden)],{commits:30});await assert.rejects(next.run({furtherAttempt:'change-2',repairHistory:history}),/Two repairs did not solve/);assert.equal(next.phases.filter(phase=>phase==='repair').length,1);
+});
+
 test('the text about earlier repairs stays within its bound',()=>{
- const history=[1,2].map(n=>({iteration:n,candidateHead:sha(n),before:{head:sha(n-1),causes:candidateCauses(page(hidden)).map(cause=>cause.id)},verification:page(hidden),approach:'a'.repeat(800),change:'c'.repeat(NATIVE_RUN_POLICY.repairChangeLimit)}));
+ const history=[1,2].map(n=>({iteration:n,candidateHead:sha(n),before:{head:sha(n-1),causes:candidateCauses(page(hidden))},verification:page(hidden),approach:'a'.repeat(800),change:'c'.repeat(NATIVE_RUN_POLICY.repairChangeLimit)}));
  const text=earlierRepairsText(candidateCauses(page(hidden)),repairsInVain(history));
  assert.ok(text.length<=NATIVE_RUN_POLICY.earlierRepairsLimit);assert.match(text,new RegExp(sha(1).slice(0,12)));assert.match(text,new RegExp(sha(2).slice(0,12)));
 });

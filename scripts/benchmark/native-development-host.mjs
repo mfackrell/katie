@@ -3,7 +3,7 @@ import {readDeveloperHandoff} from './developer-dispatch-contract.mjs';
 import {readOrdinaryNativeAuthority,readOrdinaryLifecycleCapacity} from './ordinary-native-authority.mjs';
 import {testChangesOf,approvedTestChanges} from './native-test-changes.mjs';
 import {executeNativeDevelopmentLifecycle,nativeProgressIdentity,compactNativeLifecycle} from './native-development-lifecycle.mjs';
-import {readNativeDeliveryPlan,createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopError,classifyNativeStop,creditStopDetail,SPENDING_STOP,nativeCapacityFunctionAbsent,NATIVE_RUN_POLICY} from './native-run-policy.mjs';
+import {readNativeDeliveryPlan,createNativePhaseBudget,createNativeRunDeadline,nativeStop,nativeStopError,unsolvedProblem,classifyNativeStop,creditStopDetail,SPENDING_STOP,nativeCapacityFunctionAbsent,NATIVE_RUN_POLICY} from './native-run-policy.mjs';
 import {readVerificationResult,boundVerificationResult,verificationInconclusive,verificationStopSummary,verificationLogTail} from './native-verification-summary.mjs';
 import {recoveryCompletedEvidence,recoveryRefs,recordedRefs,unrecordedRunStart,loadRecoveryDiagnostics,validateRecoveryRecords,prepareRecovery,continueEarlierAttempt,githubRecoveryReader} from './native-wip-recovery.mjs';
 import {checkpointEvidenceStore} from './native-checkpoint-evidence.mjs';
@@ -219,22 +219,26 @@ const earlierAssignments=async()=>{
 // The repairs of an earlier assignment count for this one: an assignment starts with everything that was tried before it.
 if(!priorRepairIterations.length)for(const job of await earlierAssignments()){
  const {data:earlier,error}=await db.from('agent_tasks').select('external').eq('id',job.id).maybeSingle();
- const run=earlier?.external?.receipt?.run_id;
- if(error)denied('repairs of the earlier assignments unavailable');
- if(!run)continue;
- const kept=await checkpointEvidenceStore(db).read({taskId:job.id,runId:run}).catch(()=>denied('repairs of the earlier assignments unavailable'));
- const repairs=kept?.status==='stored'?JSON.parse(kept.content).repairIterations:null;
- if(Array.isArray(repairs)&&repairs.length){priorRepairIterations=repairs.slice(-64);break;}
+ const position=error?null:await db.rpc('developer_run_position',{p_task:job.id});
+ if(error||position.error&&!nativeCapacityFunctionAbsent(position.error))denied('repairs of the earlier assignments unavailable');
+ // A last run that left no record started from the checkpoint of the run whose record holds everything before it.
+ for(const run of [earlier?.external?.receipt?.run_id,position.data?.latest?.startCheckpoint?.runId]){
+  if(!run||priorRepairIterations.length)continue;
+  const kept=await checkpointEvidenceStore(db).read({taskId:job.id,runId:run}).catch(()=>denied('repairs of the earlier assignments unavailable'));
+  const repairs=kept?.status==='stored'?JSON.parse(kept.content).repairIterations:null;
+  if(Array.isArray(repairs))priorRepairIterations=repairs.slice(-64);
+ }
+ if(priorRepairIterations.length)break;
 }
 // A recorded change of the part that failed, or the owner's "continue", is good for one more repair of a problem that two
-// repairs did not solve. Each belongs to the latest failure of the project, so the next failure uses it up.
+// repairs did not solve. Each belongs to the latest end of this kind: a run that ended for another reason uses none up.
 const latestEvent=async event=>{
- const {data,error}=await db.from('project_events').select('data').eq('project_id',proof.projectId).eq('event',event).order('created_at',{ascending:false}).limit(1);
+ const {data,error}=await db.from('project_events').select('data').eq('project_id',proof.projectId).eq('event',event).order('created_at',{ascending:false}).limit(100);
  if(error)denied('failure history of the project unavailable');
- return data[0]?.data?.approvalId??null;
+ return data.find(row=>unsolvedProblem(row.data?.cause))?.data.approvalId??null;
 };
 const [changedFor,failedFor]=await Promise.all(['developer_native_condition_changed','developer_native_dispatch_failed'].map(latestEvent));
-const furtherAttempt=changedFor!==null&&changedFor===failedFor;
+const furtherAttempt=changedFor===failedFor?changedFor:null;
 // A new attempt at a project continues what the attempt before it saved: its files are put into this workspace here, so
 // finished work never depends on a worker choosing to take it over. A run with a checkpoint of its own has them already.
 const continueProject=async()=>{

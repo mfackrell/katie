@@ -71,13 +71,15 @@ function projectControl(text:string):'pause'|'stop'|'resume'|null {
  if(!/resume|continue/i.test(match[1])){if(!directed)return null;return /pause/i.test(match[1])?'pause':'stop';}
  return directed?'resume':null;
 }
-/** "Raise the spending limit to $20": the new total in dollars that the message names, 0 when it names none clearly, and
- * null when it is about something else. */
+/** "Raise the spending limit to $20": the new total in dollars that the message names, 0 when it is about this limit but
+ * does not say exactly that, and null when it is about something else. Software can have spending limits of its own, so the
+ * sentence must name the limit of this project and end with the amount. */
 export function spendingLimitRequest(text:string):number|null {
- const t=actionText(text);
- if(t.includes('?')||!/^(?:raise|increase|set|change|lower|reduce|extend)\s+(?:(?:the|this|my|its)\s+)?(?:[\w-]+(?:['’]s?)?\s+){0,2}?(?:spending\s+(?:limit|ceiling|cap|budget)|project(?:['’]s)?\s+budget)\b/i.test(t))return null;
- const amounts=[...t.matchAll(/\$\s?(\d{1,4}(?:\.\d{1,2})?)(?![\d.,]*\d)|\b(\d{1,4}(?:\.\d{1,2})?)\s*(?:dollars|usd)\b/gi)];
- return amounts.length===1&&!/\bby\b/i.test(t)?Number(amounts[0][1]??amounts[0][2]):0;
+ const t=actionText(text),head=/^(?:raise|increase|set|change|lower|reduce|extend)\s+(?:(?:the|this|my|its)\s+)?(?:(?:project|[\w-]+['’]s?)\s+){0,2}?(?:spending\s+(?:limit|ceiling|cap|budget)|project(?:['’]s)?\s+budget)\b/i.exec(t);
+ if(!head||t.includes('?'))return null;
+ const amount='(?:\\$\\s?(\\d{1,3}(?:,\\d{3})|\\d{1,4})(\\.\\d{1,2})?(?:\\s*(?:dollars|usd))?|(\\d{1,4}(?:\\.\\d{1,2})?)\\s*(?:dollars|usd))';
+ const named=new RegExp('^(?:\\s+(?:of|for)\\s+(?:this|the|my)\\s+project)?(?:\\s+from\\s+\\$\\s?[\\d.,]*\\d)?\\s+to\\s+'+amount+'(?:\\s+(?:in\\s+total|total|now|please|for\\s+(?:this|the|my)\\s+project))*[.!\\s]*$','i').exec(t.slice(head[0].length));
+ return named?Number(named[3]??named[1].replace(',','')+(named[2]??'')):0;
 }
 type Spending={ceiling:number;spent:number;reserved:number};
 const dollars=(microusd:number)=>'$'+(microusd/1000000).toFixed(2);
@@ -178,7 +180,8 @@ export async function handleProjectChat(input: {
     };
     const live = !!p && !['completed', 'stopped', 'failed'].includes(p.status);
     if (limit !== null && p && live) {
-        if (!limit) return reply(p, 'Tell me the new total for this project, for example "raise the spending limit to $10". Nothing has changed yet.');
+        if (!limit) return reply(p, 'Tell me the new total for this project in exactly this form: "raise the spending limit to $10". If you mean a limit inside the software, begin with "in the app". Nothing has changed yet.');
+        if (limit > 1000) return reply(p, 'The spending limit of a project can be at most $1,000, so nothing has changed.');
         if (!await input.ownerSession?.()) return reply(p, 'Only the signed-in owner can change the spending limit, so nothing has changed. Use "Owner sign in" in this chat, then send the message again.');
         if (!tracked) throw Error('Durable tracking is required for a spending authorization');
         const saved = await projectRpc<Spending & { status: string; held: boolean } | null>('project_authorize_spending', { p_id: p.id, p_actor: input.actorId, p_chat: input.chatId, p_ceiling: Math.round(limit * 1000000) });

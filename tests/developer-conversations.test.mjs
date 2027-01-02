@@ -167,10 +167,10 @@ test('only the signed-in owner raises the spending limit, with a clear total; "c
   assert.deepEqual(f.calls,[{name:'project_authorize_spending',args:{p_id:project().id,p_actor:actor,p_chat:chat,p_ceiling:12500000}}]);assert.match(out.projectReply,says);assert.ok(out.projectReply.includes(':'+status+' -->'));
  }
  assert.match((await fixture({saved:project('blocked'),authorized:saved('blocked',true),answer:()=>null}).run(raise)).projectReply,/can cost more than what is left, so it stays stopped/);
- for(const [message,options,says] of [[raise,{owner:false},/Only the signed-in owner/],['Raise the spending limit',{},/Tell me the new total/],['increase the project budget by $5',{},/Tell me the new total/],['raise the spending limit to $5 or $10',{},/Tell me the new total/]]){
+ for(const [message,options,says] of [[raise,{owner:false},/Only the signed-in owner/],['Raise the spending limit',{},/Tell me the new total/],['increase the project budget by $5',{},/Tell me the new total/],['raise the spending limit to $5 or $10',{},/Tell me the new total/],['Set the spending limit to $50 and warn the user',{},/inside the software/],['raise the spending limit to $10,000',{},/at most \$1,000/]]){
   const f=fixture({saved:project('blocked'),answer:()=>null,...options}),out=await f.run(message);assert.match(out.projectReply,says,message);assert.equal(f.calls.length,0,message);
  }
- for(const [message,amount] of [["Please raise Checkers' spending limit to $40",40],['set its spending cap to 15 dollars',15],['raise the spending limit to $1,000',0],['Should I raise the spending limit to $10?',null],['Set the font size limit to 20',null],['Change the spending chart to blue',null],['Do not raise the spending limit to $10',null]])
+ for(const [message,amount] of [["Please raise Checkers' spending limit to $40",40],['set its spending cap to 15 dollars',15],['raise the spending limit to $1,000',1000],['raise the spending limit from $5 to $10.50 please.',10.5],['increase the spending limit of this project to $8 total',8],['Change the monthly spending limit to $500',null],['Set a spending limit of $50 per user',null],['Set the spending limit to $50 per user',0],['Should I raise the spending limit to $10?',null],['Set the font size limit to 20',null],['Change the spending chart to blue',null],['Do not raise the spending limit to $10',null]])
   assert.equal(fixture().controls.spendingLimitRequest(message),amount,message);
  // Nothing that the owner says to go on starts a project at its limit.
  for(const status of ['blocked','paused']){

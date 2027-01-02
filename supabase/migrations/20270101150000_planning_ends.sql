@@ -21,7 +21,8 @@ end $patch$;
 
 -- How many corrections of the plan failed since the owner last said something about the project, and how many may. A
 -- correction is a revision, or a version written from an earlier one: it failed when its review refused it or when it did not
--- have the form of a plan. Every attempt of a writer after its first is a correction of the same text.
+-- have the form of a plan. Every answer of a writer after its first is a correction of the same text; a provider that did
+-- not answer, or a worker that was lost, is none (`refusedForms` counts the answers, older records only the attempts).
 create or replace function public.project_org_plan_corrections(p_project uuid) returns jsonb language sql stable security definer set search_path to 'public','pg_temp' as $function$
  with said as (select coalesce(max(e.created_at),'-infinity'::timestamptz) at from public.project_events e
    where e.project_id=p_project and e.event in ('context','amend','answer','approve')),
@@ -33,11 +34,11 @@ create or replace function public.project_org_plan_corrections(p_project uuid) r
  select jsonb_build_object(
   'failed',(select count(*) from version v join public.mission_assignments r on r.mission_id=v.mission_id and r.role='review' and v.job_key=any(r.dependencies)
      where v.corrects and r.status='completed' and r.result->>'verdict' is distinct from 'pass' and r.result#>'{clarification,essential}' is distinct from 'true'::jsonb)
-   +(select coalesce(sum(greatest(v.attempts-1,v.corrects::integer)),0) from version v where v.status='failed' and v.result ? 'specificationValidationFeedback')
+   +(select coalesce(sum(greatest(coalesce((v.result->>'refusedForms')::integer,v.attempts)-1,v.corrects::integer)),0) from version v where v.status='failed' and v.result ? 'specificationValidationFeedback')
    +(select count(*) from public.project_runs r where r.project_id=p_project and r.outcome->>'reason'='plan_invalid'
      and exists(select 1 from version v where v.mission_id=r.mission_id and v.corrects)),
   'allowed',2+(select count(*) from public.project_events e,said where e.project_id=p_project and e.event='resume' and e.created_at>said.at
-     and e.data->>'recovery'='held-failure' and e.data->'impediment' ? 'plan'))
+     and e.data->>'recovery'='held-failure' and (e.data#>>'{impediment,plan,failed}')::integer>=(e.data#>>'{impediment,plan,allowed}')::integer))
 $function$;
 
 create or replace function public.project_org_revise_plan(p_project uuid,p_lease uuid,p_invalid text default null)

@@ -411,7 +411,7 @@ function requirePhaseEvidence(record,last){
   if(pending&&(!Number.isSafeInteger(pending.iteration)||![adaptive.iteration,adaptive.iteration+1].includes(pending.iteration)||
      !sha(pending.source)||!sha(pending.before?.head)||typeof pending.before?.passed!=='boolean'||
      !Array.isArray(pending.priorFindings)||pending.priorFindings.length>32||pending.priorFindings.some(f=>typeof f!=='string'||f.length>240)||
-     pending.causes!==undefined&&(!Array.isArray(pending.causes)||pending.causes.length>32||pending.causes.some(id=>typeof id!=='string'||!/^[a-f0-9]{16}$/.test(id)))||
+     pending.causes!==undefined&&(!Array.isArray(pending.causes)||pending.causes.length>32||pending.causes.some(cause=>!/^[a-f0-9]{16}$/.test(cause?.id)||!Number.isSafeInteger(cause.size)||cause.size<1))||
      pending.iteration===adaptive.iteration+1&&(action!=='repair'||pending.before.head!==record.completedCheckpointSha)))fail('invalid pending repair evidence');
   if(action==='verification'&&last.verification.pending!==true)fail('pending verification evidence missing');
   if(['review','final-review','repair','complete'].includes(action)&&last.verification.pending)fail('unfinished verification cannot be accepted');

@@ -355,7 +355,7 @@ export async function executeClaim(claim:Claim,model=missionModel){
     {key:'review',role:'review',agent_id:reviewer,instruction:specification?'Independently verify the specification against the original requirements and reviewed research. This phase delivers a specification, not implemented code or a deployed application. Challenge missing requirements and unsupported assumptions.':'Independently verify the ENTIRE original outcome against all approved requirements and actual integrated evidence. Reject partial milestones, missing requirements, unsupported source/code claims and absent same-head deployed-browser proof.',dependencies:['compose']},
    ]);return;
   }
-  const report=mission.project_id&&mission.project_kind==='research'&&await rpc<boolean>('project_usage_metered',{p_project:mission.project_id})===true?singleReport(mission.team):null;
+  const report=mission.project_id&&mission.project_kind==='research'&&await rpc<boolean>('project_usage_metered',{p_project:mission.project_id}).catch(()=>false)===true?singleReport(mission.team):null;
   if(report){
    // The phase has one report to write, so there is nothing to divide, and the report needs no second writer.
    await commit({phase:mission.project_kind,detail:'One researcher writes the report, and another worker reviews it independently.'},[
@@ -698,6 +698,8 @@ export async function runMissionBatch(model=missionModel,progressed?:()=>Promise
    const saved:Record<string,unknown>={...(correction?{correctAtOnce:true}:{}),...(sameDraft&&claim.mission.project_kind==='specification'&&['compose','revise'].includes(claim.job.role)?Object.fromEntries(Object.entries(claim.job.result??{}).filter(([key])=>status==='waiting_external'||['rejectedSpecification','specificationValidationFeedback','specificationCharacters','startCapacity','simulation'].includes(key))):{}),...(claim.job.role==='review'&&claim.job.result?.sourceChecks?{sourceChecks:claim.job.result.sourceChecks}:{}),...(claim.job.result?.savedCompositionReturned===true?{savedCompositionReturned:true}:{}),...partial,...(checkpointFailed?{checkpointFailed:true,specificationCheckpointError:specificationCheckpointError??'Provider response archival failed before settlement'}:{})};
    // The last saved draft lacks only room. The stop names that first, with its numbers, and another cause after them. The
    // next version of a covered project's plan starts from that draft, whichever of the two ended this attempt.
+   if(invalidSpecification)saved.refusedForms=Number(claim.job.result?.refusedForms??0)+1;
+   else if(claim.job.result?.refusedForms)saved.refusedForms=claim.job.result.refusedForms;
    const capacity=status==='failed'?saved.startCapacity as StartCapacity|undefined:undefined,stopped=capacity!==undefined&&!capacity.fits;
    const stopDetail=stopped?piece(startCapacityDetail(capacity)+(partial.startCapacity===undefined?' Last attempt: '+detail:''),0,600):detail;
    await rpc('commit_mission_work',{p_id:claim.job.id,p_lease:claim.job.lease,p_result:{...saved,detail:stopDetail,diagnostic},p_children:[],p_status:status,p_mission_status:status==='failed'?'blocked':null,p_final:null});

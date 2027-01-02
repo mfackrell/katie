@@ -99,7 +99,9 @@ create trigger project_spending_ceiling before insert on public.mission_calls fo
 -- A project that cannot pay its next step stands still, by the same hold as every other stop: its work stays, its owner is
 -- told once, and nothing takes it up before the ceiling is another one. Null while there is room. p_needed: what the refused
 -- call can cost; without it, what the largest request of the project's coding model can cost, so that no coding run starts
--- only to be refused. A project that already stands still on a repeated failure keeps that reason.
+-- only to be refused. While other work of the project still runs, its answers are paid for and its reservations still
+-- shrink: then the refused step only waits, and the project stands still when the last of them has ended. The stop holds as
+-- long as there is no room for the step that was refused. A project that stands still on a repeated failure keeps that reason.
 create or replace function public.project_spending_hold(p_project uuid,p_needed numeric default null)
 returns jsonb language plpgsql security definer set search_path to 'public','pg_temp' as $function$
 declare p public.work_projects; state jsonb; used numeric; needed numeric:=p_needed; held boolean;
@@ -109,17 +111,19 @@ begin
  if p.id is null or not public.project_spending_limited(p.id) then return null; end if;
  state:=public.project_spending(p.id); used:=(state->>'spent')::numeric+(state->>'reserved')::numeric;
  held:=p.status='blocked' and coalesce(p.impediment ? 'heldFailure',false);
- if held and p.impediment->'spendingCeiling'=state->'ceiling' then return state; end if;
+ if held and p.impediment ? 'spendingCeiling' then needed:=greatest(needed,(p.impediment->>'spendingNeeded')::numeric); end if;
  if needed is null then
   select public.project_call_cost(a.model,120000,null,null,null) into needed from public.benchmark_native_spending_approvals a
    where a.project_id=p.id order by a.created_at desc limit 1;
  end if;
  if used+coalesce(needed,0)<=(state->>'ceiling')::numeric then return null; end if;
- if not held or p.impediment ? 'spendingCeiling' then
+ if exists(select 1 from public.mission_assignments j join public.agent_missions m on m.id=j.mission_id
+   where m.project_id=p.id and j.status='running' and j.lease_until>now()) then return state; end if;
+ if not held or p.impediment ? 'spendingCeiling' and p.impediment->'spendingCeiling' is distinct from state->'ceiling' then
   perform public.project_hold_failure(p.id,null,'Stopped: this project reached its spending limit. It has used $'||to_char(used/1000000,'FM999990.00')||' of $'||to_char((state->>'ceiling')::numeric/1000000,'FM999990.00')
     ||', and its next step could pass the limit.'||E'\n\nLast progress: all finished work is saved.\n\nNext: nothing more is spent. To go on from the saved work, reply "raise the spending limit to $..." with the new total for this project.',
    jsonb_build_object('kind','blocked','step',p.phase,'impediment','The spending limit of the project is reached.','attempted',jsonb_build_array(state->>'calls'||' model calls.'),
-    'minimumAction','Raise the spending limit, or leave the project as it is.','lastProgress','all finished work is saved.','spendingCeiling',state->'ceiling'));
+    'minimumAction','Raise the spending limit, or leave the project as it is.','lastProgress','all finished work is saved.','spendingCeiling',state->'ceiling','spendingNeeded',coalesce(needed,0)));
  end if;
  return state;
 end $function$;
@@ -156,7 +160,12 @@ begin
   $n$'stoppedDetail',case when p_task is not null or p_impediment ?| array['spendingCeiling','plan'] then null$n$);
  -- "Continue" is no amount.
  perform pg_temp.patch('public.project_retry_held_failure(uuid,uuid,uuid)',$o$or not coalesce(p.impediment ? 'heldFailure',false) then return null; end if;$o$,
-  $n$or not coalesce(p.impediment ? 'heldFailure',false) or public.project_spending_hold(p.id,1) is not null then return null; end if;$n$);
+  $n$or not coalesce(p.impediment ? 'heldFailure',false) or public.project_spending_hold(p.id,1) is not null then return null; end if;
+ -- There is room again below the same ceiling: what was still reserved cost less. The project goes on as after a raise.
+ if p.impediment ? 'spendingCeiling' then
+  perform public.project_authorize_spending(p.id,p.actor_id,p.chat_id,public.project_spending_ceiling(p.id));
+  select * into p from public.work_projects where id=p.id;return to_jsonb(p);
+ end if;$n$);
  perform pg_temp.patch('public.control_work_project(uuid,uuid,uuid,text,text,text,uuid)',$o$ if p_action='status' then return to_jsonb(p);end if;$o$,
   $n$ if p_action='status' then return to_jsonb(p);end if;
  if p_action='resume' and public.project_spending_hold(p.id,1) is not null then
