@@ -63,6 +63,22 @@ async function prepare(brief) {
       writeFileSync(`${browserHome}/ready`, stdout);
     } catch (error) { log('browser', error.message); }
   }
+  // The sandbox firewall signs intercepted traffic with its system CA. Chromium on
+  // this image uses a separate NSS database. Refresh trust on resume as well.
+  const ca = '/usr/local/share/ca-certificates/vercel-proxy-ca.crt';
+  if (ID_BROWSER === 'install' && existsSync(ca) && existsSync(`${browserHome}/ready`)) {
+    const dir = `${homedir()}/.local/share/pki/nssdb`;
+    mkdirSync(dir, { recursive: true });
+    if (!existsSync('/usr/bin/certutil')) await step('sudo', ['apt-get', 'install', '-y', '--no-install-recommends', 'libnss3-tools']);
+    const db = ['-d', 'sql:' + dir];
+    if (!existsSync(dir + '/cert9.db')) await step('certutil', ['-N', ...db, '--empty-password']);
+    const nickname = 'ID sandbox proxy';
+    const old = await step('certutil', ['-L', ...db, '-n', nickname, '-a']).catch(() => null);
+    if (old?.stdout.trim() !== readFileSync(ca, 'utf8').trim()) {
+      if (old) await step('certutil', ['-D', ...db, '-n', nickname]);
+      await step('certutil', ['-A', ...db, '-n', nickname, '-t', 'C,,', '-i', ca]);
+    }
+  }
   if (brief.connections.some(({ service }) => service === 'github')) {
     try {
       // Commits carry ID's name and belong to the account whose access it uses.
