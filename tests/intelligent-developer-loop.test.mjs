@@ -104,12 +104,12 @@ test('work continues after the agent dies, after the machine dies and after ever
 });
 
 test('the limit covers every agent, pauses the project before it is passed, and a reply lets it go on',async()=>{
- await rpc('configure',{project_limit_usd:6});let count=0;world.price='0.9';
+ await rpc('configure',{project_limit_usd:3});let count=0;world.price='0.45';
  script(({heard})=>heard.includes('You can use up to $14.')?(heard.includes(requested(1))?text('Delivered.'):deliver('All done.')):shell(`echo ${++count}`,'Another step'));
  const id=await world.assign('Count until you are told to stop.');
  const paused=await world.reach(id,'waiting');
- assert.equal(paused.waiting_for,'limit');assert.ok(Number(paused.spent_usd)<=6);assert.ok(world.seen.length>=4);
- assert.match((await last(id,'notice')).body,/reached its spending limit and paused\. It has used \$\d\.\d\d of \$6\.00.*raise the spending limit to/);
+ assert.equal(paused.waiting_for,'limit');assert.ok(Number(paused.spent_usd)<=3);assert.ok(world.seen.length>=4);
+ assert.match((await last(id,'notice')).body,/reached its spending limit and paused\. It has used \$\d\.\d\d of \$3\.00.*raise the spending limit to/);
  await rest();const calls=world.seen.length;await world.tick();assert.equal(world.seen.length,calls);
  assert.equal(await reply(id,'Go on.'),'waiting');assert.equal(await reply(id,'Go on, please. You can use up to $14.'),'working');
  const done=await world.reach(id,'completed');assert.equal(Number(done.limit_usd),14);
