@@ -5,6 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {startWholeSchema} from './helpers/whole-schema.mjs';
 import {seed, stored, scalar, project, events, tick, claimAssignment} from './helpers/negative-outcomes-lifecycle.mjs';
 import {NATIVE_WORKER} from '../scripts/benchmark/shared-native-policy.mjs';
+import {modules} from './helpers/load-project-modules.mjs';
 
 // One ceiling for the whole project, on every migration as written: what was spent and what open calls still hold count
 // over missions, assignments and retries; a call over it is refused before it is made, the project stands still with its
@@ -44,7 +45,13 @@ test('a call costs what its provider counted, cached input at its lower price; a
   assert.equal(await cost('fixture-model', 1, {input_tokens: 1000, output_tokens: 10}, {inputPerMillion: 2, outputPerMillion: 10}), 2100, 'the price that was recorded with the call');
   // Without the provider's count: the largest reply at the output price, the rest as input that came from no cache.
   assert.equal(await cost('fixture-model', 60000), 20000 * 15 + 40000 * 3);
-  assert.equal(await cost(MODEL, 30000), 24000 * 15 + 6000 * 3);
+  // The longest answer that a mission can ask for, its thought included, is held at the price of an answer.
+  const {LARGEST_MISSION_REPLY, THINKING_ROOM, missionOutputLimit} = modules()('@/lib/missions/request-budget'), texts = [];
+  for (const role of ['plan', 'work', 'compose', 'revise', 'review']) for (const project_kind of ['research', 'specification', 'development', null]) for (const projectProfile of ['game', 'software']) for (const version of [1, 2])
+    texts.push(missionOutputLimit({mission: {project_id: ids.project, project_kind, objective: 'Deliver the complete outcome.', project_evidence: {projectProfile, specificationBudget: {version}}}, job: {role, payload: {}}}, 'Independent assessment:\n'));
+  assert.equal(Math.max(...texts) + THINKING_ROOM, LARGEST_MISSION_REPLY);
+  assert.equal(await cost(MODEL, LARGEST_MISSION_REPLY), LARGEST_MISSION_REPLY * 15);
+  assert.equal(await cost(MODEL, LARGEST_MISSION_REPLY + 2000), LARGEST_MISSION_REPLY * 15 + 2000 * 3);
   assert.equal(await cost(MODEL, 5000), 5000 * 15);
   const body = readFileSync('supabase/migrations/20270101140000_project_spending_ceiling.sql', 'utf8');
   assert.ok(body.includes('else ' + NATIVE_WORKER.replyTokens + ' end reply'), 'the reply of a coding run is the one that its gateway allows');
@@ -128,7 +135,7 @@ test('a project at its ceiling stands still with its work and is taken up by not
 test('while other work of the project runs, the refused step waits; the stop ends when there is room for that step again', async () => {
   const {db, ids, claim, row} = await working();
   await spend(db, ids, 4.4);
-  assert.equal(await reserve(db, claim, 60000), true);           // the answer that is on its way can cost $0.47
+  assert.equal(await reserve(db, claim, 60000), true);           // the answer that is on its way can cost $0.52
   assert.ok(await hold(db, ids, 300000), 'there is no room now');
   assert.equal((await project(db, ids.project)).status, 'running', 'an answer that is paid for is not thrown away');
   await db.query('select public.commit_mission_work($1,$2,$3,$4,$5)', [claim.job.id, claim.job.lease, '{"detail":"x"}', '[]', 'waiting_external']);

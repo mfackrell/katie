@@ -282,7 +282,9 @@ Every project has a ceiling in dollars for everything it spends, from its resear
 
 - **What counts** (`project_spending`): every settled call at its recorded price, and every open reservation at the most it can
   cost, over all missions, tasks, coding runs, plans and restarts. A call whose model has no verified price is counted at a
-  conservative price, never at nothing.
+  conservative price, never at nothing. The longest answer of a mission is `LARGEST_MISSION_REPLY`; the database holds as much
+  for it (`20270102020000_largest_mission_reply.sql`). Not counted: the fee a provider takes for each web search of a research
+  call, about a cent, at most four in one call.
 - **No call starts beyond it.** The reservation of a mission's call, the admission of a coding run and each of its requests ask for
   the room that is left (`project_spending_hold`) under the lock that every reservation takes, so two workers cannot use the same
   dollar. A new plan, mission, task, run or reviewer starts no new count.
