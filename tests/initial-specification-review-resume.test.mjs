@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash,randomUUID} from 'node:crypto';
 import {modules} from './helpers/load-project-modules.mjs';
 import {gameFixture} from './fixtures/game-project.mjs';
+import {selectionAssignments} from './helpers/selection-assignments.mjs';
 
 const overflow='Required management decision evidence exceeds bounded context; do not omit current contracts, unresolved exceptions, or necessary assignment results.';
 const hash=s=>createHash('sha256').update(s).digest('hex');
@@ -31,7 +32,7 @@ function fixture(){
  const load=modules({'@/lib/data/supabase/admin':{getSupabaseAdminClient:()=>db},
   '@/lib/missions/initial-specification-review-request':{...helper,initialSpecificationReviewRequest:(...args)=>{requestCalls++;return helper.initialSpecificationReviewRequest(...args);}},
   '@/lib/projects/management-context':{...modules()('@/lib/projects/management-context'),buildManagementDecisionContext:()=>{contextCalls++;throw Error('Unused management context must remain unavailable');}},
-  '@/lib/missions/store':{rpc:async(name,args)=>{if(name==='project_management_context_checkpoint_clock'){clockCalls.push({name,args});return clockResult;}throw Error('Preflight cannot reserve, generate, or mutate');}},
+  '@/lib/missions/store':{rpc:async(name,args)=>{if(name==='project_management_context_checkpoint_clock'){clockCalls.push({name,args});return clockResult;}if(name==='mission_selection_assignments')return selectionAssignments(rows.mission_assignments,args.p_job);throw Error('Preflight cannot reserve, generate, or mutate');}},
  });
  return {p,rows,mission,coordinator,managerJob,compose,review,source,nodes,calls,clockCalls,setClock:value=>{clockResult=value;},run:()=>load('@/lib/projects/management-context-preflight').preflightManagementResume(p),stats:()=>({contextCalls,requestCalls})};
 }

@@ -4,7 +4,7 @@ import {rpc,readMission} from '@/lib/missions/store';
 import {initialResearchReviewRequest,initialReviewCapacity,initialReviewCountRequest,staticResearchReviewEvidence} from '@/lib/missions/initial-review-request';
 import {initialSpecificationReviewRequest,initialSpecificationReviewFormat} from '@/lib/missions/initial-specification-review-request';
 import {specificationFollowupStage} from '@/lib/missions/specification-followup-request';
-import {selectionRouting,sharesSelection} from '@/lib/missions/model-selection';
+import {selectionAssignments,selectionRouting} from '@/lib/missions/model-selection';
 import {withSavedReading} from '@/lib/missions/specification-reading';
 import {completedSpecificationHandoff} from '@/lib/missions/completed-specification-handoff';
 import {initialDevelopmentScopeCommand} from './initial-development-scope';
@@ -652,7 +652,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
    const request=retainedSpecificationRepairRequest({mission:saved.mission,job:target},saved.jobs);
    if(!request)throw Error('Retained specification request cannot be measured from the established worker');
    const {data:rawCalls,error}=await db.from('mission_calls')
-    .select('id,lease,created_at,status,reserved_tokens,actual_tokens,model,provider_receipt').eq('job_id',String(retainedCheckpoint.sourceJobId));
+    .select('id,lease,created_at,status,reserved_tokens,actual_tokens,model,provider_receipt').in('job_id',await selectionAssignments(String(retainedCheckpoint.sourceJobId)));
    const calls=rawCalls as ManagementRow[]|null;
    const authenticated=(c:ManagementRow,operation:string)=>{
     const envelope=c.provider_receipt as {version?:number;receipt?:ManagementRow}|null,receipt=envelope?.receipt;
@@ -720,8 +720,10 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
     throw Error('Initial independent review binding changed');
    const specificationRequest=followup?.request??(firstSpecification?initialSpecificationReviewRequest({mission:saved.mission,job:review},saved.jobs):null);
    const request=specificationRequest??initialResearchReviewRequest({mission:saved.mission,job:review},saved.jobs);
+   // The report of one researcher is the candidate as it is, so its own receipts size the review.
+   const written=saved.jobs.find(j=>j.job_key===candidate.result!.composedFrom)??candidate;
    const {data:rawCalls,error:callError}=await db.from('mission_calls')
-    .select('id,job_id,lease,created_at,status,reserved_tokens,actual_tokens,model,provider_receipt').in('job_id',saved.jobs.filter(j=>j.id===candidate.id||sharesSelection(j,candidate)).map(j=>j.id));
+    .select('id,job_id,lease,created_at,status,reserved_tokens,actual_tokens,model,provider_receipt').in('job_id',await selectionAssignments(written.id));
    const calls=rawCalls as ManagementRow[]|null;
    if(callError||!calls?.length)throw Error('Retained composition call evidence unavailable');
    const reference={provider:String(candidate.result.provider??''),model:String(candidate.result.model??'')};
@@ -735,7 +737,7 @@ export async function executeManagementClaim(claim:Claim,model:(c:Claim,instruct
      &&c.model===String(receipt.provider)+':'+String(receipt.model)
      &&Number((receipt.usage as ManagementRow)?.total_tokens)===c.actual_tokens;
    };
-   const execution=calls.filter(c=>c.job_id===candidate.id&&authenticated(c,'execution')&&c.model===reference.provider+':'+reference.model)
+   const execution=calls.filter(c=>c.job_id===written.id&&authenticated(c,'execution')&&c.model===reference.provider+':'+reference.model)
     .sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)))[0];
    if(!execution)
     throw Error('Retained composition provider receipt does not match sizing reference');

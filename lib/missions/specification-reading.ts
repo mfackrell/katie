@@ -2,6 +2,7 @@ import {getSupabaseAdminClient} from '@/lib/data/supabase/admin';
 import {WORKER_BASE} from './initial-review-request';
 import {readRepositorySource} from './inspection';
 import type {missionModel} from './model';
+import {ownerAsks} from './plan-revision';
 import {missionInputLimit} from './request-budget';
 import type {RepositoryReading} from './source-selection';
 import {piece} from './text-room';
@@ -48,6 +49,15 @@ async function savedReading(missionId:string):Promise<RepositoryReading|null>{
  if(error&&!/PGRST205|42P01|mission_repository_readings"? does not exist/.test(error.message))throw Error('Saved reading of the repository unavailable: '+error.message.slice(0,350));
  return data?.reading??null;
 }
+/** The correction of a plan reads the files of the version it corrects, as they are now, and those that its reviews name. Nobody
+ * chooses them again, unless the owner has said something new. */
+async function earlierChoice(mission:Claim['mission'],assignment:string):Promise<string|null>{
+ const source=row(row(mission.project_evidence).savedSpecificationCheckpoint).sourceMissionId;if(typeof source!=='string')return null;
+ const files=(await savedReading(source))?.files??[];
+ if(!files.length||ownerAsks((await readMission(source)).mission)!==ownerAsks(mission))return null;
+ const named=assignment.split('WHAT ITS REVIEWS FOUND:\n')[1]?.match(/(?:[\w.()[\]-]+\/)+[\w.()[\]-]+\.\w+/g)??[];
+ return JSON.stringify({paths:[...new Set([...files.map(f=>f.path),...named])].slice(0,READING_FILES),find:[]});
+}
 /** A mission with its saved reading among its evidence, as its writer and reviewers see it. */
 export async function withSavedReading<M extends Claim['mission']>(mission:M):Promise<M>{
  if(!mission.project_id||mission.project_kind!=='specification')return mission;
@@ -71,9 +81,11 @@ export async function withRepositoryReading(claim:Claim,jobs:Assignment[],model:
   const evidence=row(mission.project_evidence),commit=row(evidence.priorVerifiedImplementation).head??row(row(evidence.priorProject).source).startingCommit;
   const chooser=():Claim=>({mission:{...mission,project_evidence:{...evidence,repositoryReading:{}}},
    job:{...job,lease_until:new Date(Math.min(Date.parse(job.lease_until)||Infinity,Date.now()+CHOICE_MS+120_000)).toISOString()}});
+  const assignment=await readingAssignment(claim,jobs,project),chosen=await earlierChoice(claim.mission,assignment);
   const {files,...source}=await readRepositorySource({repositoryId:project.repository_id,...(typeof commit==='string'?{ref:commit}:{}),
-   assignment:await readingAssignment(claim,jobs,project),choose:async input=>(await model(chooser(),CHOICE_INSTRUCTION,input,'none','source_selection')).text,
-   allowance:READING_CHARS,questionLimit:missionInputLimit(chooser()),layout:LAYOUT_CHARS,maxFiles:READING_FILES,rounds:2,until:Date.now()+FIRST_ROUND_MS});
+   assignment,choose:async input=>chosen??(await model(chooser(),CHOICE_INSTRUCTION,input,'none','source_selection')).text,
+   allowance:READING_CHARS,questionLimit:missionInputLimit(chooser()),layout:LAYOUT_CHARS,maxFiles:READING_FILES,
+   rounds:chosen?1:2,until:Date.now()+FIRST_ROUND_MS});
   const reading=await rpc<RepositoryReading|null>('checkpoint_mission_repository_reading',{p_id:job.id,p_lease:job.lease,
    p_reading:{...source,files:files.map(({path,totalLines,shownLines,truncated,excerpt})=>({path,totalLines,shownLines,truncated,excerpt}))}});
   if(!reading)throw Error('Worker no longer authorized to save its reading of the repository');

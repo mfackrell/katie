@@ -1,9 +1,15 @@
-// The model of an assignment is chosen once and kept (mission_model_selection in PostgreSQL). These are the same rules for
-// the code that reads the receipts of a finished text or review.
+import {rpc} from './store';
+
+// The model of an assignment is chosen once and kept (mission_model_selection in PostgreSQL). This is for the code that reads
+// the receipts of a finished text or review.
 type Call=Record<string,unknown>;
-const WRITERS=['compose','revise'];
-/** A text and its revision share one selection, and so do a review and the one after it. A review never shares a writer's. */
-export const sharesSelection=(a:{role:string},b:{role:string})=>WRITERS.includes(a.role)&&WRITERS.includes(b.role)||a.role==='review'&&b.role==='review';
+/** The assignments that share the model of this one (mission_selection_assignments): the writer of a project's plan keeps its
+ * model for the whole project, and so does its independent reviewer. A review never shares a writer's. */
+export async function selectionAssignments(jobId:string):Promise<string[]>{
+ const shared=await rpc<string[]|null>('mission_selection_assignments',{p_job:jobId});
+ if(!Array.isArray(shared)||!shared.includes(jobId))throw Error('The saved model selection of this assignment is unavailable');
+ return shared;
+}
 /** The routing receipts of the choice that an execution used: those of its own attempt. An attempt that kept its model has none;
  * then they are the ones of the latest earlier attempt that chose it, which called that same model itself (calls). */
 export function selectionRouting(routing:Call[],execution:Call,calls:Call[]):Call[]{

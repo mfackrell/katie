@@ -62,7 +62,7 @@ export function specificationFollowupStage(mission:Mission,jobs:Assignment[],exe
  const claim={mission,job:target};
  const reading=(mission.project_evidence as {repositoryReading?:RepositoryReading}).repositoryReading,limit=missionInputLimit(claim);
  let instruction:string,input:string,edits=false;
- // A covered project's plan is revised until it is approved, so its request is fitted and never refused for its size.
+ // A covered project's plan is corrected from its saved versions, so its request is fitted and never refused for its size.
  // The source of the repository gets the room that is left.
  const request=<T extends {projectEvidence:object}>(data:T,encoded:(value:T)=>string)=>{
   const fitted=isPlanRevision(mission)?fittedPlanRequest(data,(value,reserved)=>fitsMissionEnvelope(instruction,encoded(value),limit-reserved),reading?JSON.stringify({repositoryReading:reading}).length:0):data;

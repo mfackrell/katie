@@ -23,7 +23,7 @@ const shared=modules({'@octokit/rest':{Octokit:class{constructor(){return new de
  '@/lib/missions/store':{readMission:id=>desk.readMission(id),rpc:(name,args)=>desk.rpc(name,args)},
  '@/lib/projects/start-capacity':planRoom(modules())['@/lib/projects/start-capacity']});
 const ADVICE='The restart control #restart does not exist in the repository.',FAILURE='#restart is not in app/board/page.tsx.',FAILED='requirement:assigned-outcome: '+FAILURE;
-function world({profile='software',covered=true,repository=true,answers,evidence={},objective='Upgrade the live board so that its opponent plans ahead.',sources=files,down=false,savedNull=false,readFails='',oldSchema=false,earlier=[],result=null,advice=ADVICE,failure=FAILURE}={}){
+function world({profile='software',covered=true,repository=true,answers,evidence={},objective='Upgrade the live board so that its opponent plans ahead.',sources=files,down=false,savedNull=false,readFails='',oldSchema=false,earlier=[],result=null,advice=ADVICE,failure=FAILURE,earlierReadings}={}){
  const id=randomUUID,writer=id(),reviewer=id(),game=gameFixture(),faults={down,readFails};
  const mission={id:id(),project_id:id(),project_kind:'specification',objective,status:'running',deadline:new Date(Date.now()+3600000).toISOString(),max_calls:12,calls:0,token_allowance:120000,reserved_tokens:0,actual_tokens:0,repository_id:null,
   project_evidence:{...(profile==='game'?{projectProfile:'game'}:{}),specificationBudget:{version:1},reviewedResearch:{reviewedMissionId:id(),text:'Research about boards.'},...evidence},
@@ -40,13 +40,14 @@ function world({profile='software',covered=true,repository=true,answers,evidence
    getBlob:async({file_sha})=>({data:{encoding:'base64',content:Buffer.from(sources[file_sha]).toString('base64')}})};
  }
  const rows={work_projects:{repository_id:repository?'repo':null,objective:'OWNER OUTCOME '+objective,clarifications:'The owner clarified the difficulty.'},repo_sync_runs:{repository_full_name:'owner/repo'}};
- const db={from:table=>({select:()=>({eq:()=>({maybeSingle:async()=>{
-  if(table==='mission_repository_readings')return faults.readFails?{data:null,error:{message:faults.readFails}}:{data:reading?{reading:structuredClone(reading)}:null,error:null};
+ const db={from:table=>({select:()=>({eq:(_key,value)=>({maybeSingle:async()=>{
+  if(table==='mission_repository_readings'){const saved=value===mission.id?reading:earlierReadings?.[value];return faults.readFails?{data:null,error:{message:faults.readFails}}:{data:saved?{reading:structuredClone(saved)}:null,error:null};}
   if(table in rows)return{data:rows[table],error:null};throw Error('Unexpected table '+table);}})})})};
  const rpc=async(name,args)=>{rpcs.push(name);
   if(oldSchema&&['project_usage_metered','checkpoint_mission_repository_reading'].includes(name))throw Error(`Mission state operation failed: function ${name} does not exist`);
   if(name==='claim_mission_work')return claims.shift()??null;if(/^(?:resume|activate|project_org_mission79)_/.test(name))return null;
   if(name==='project_usage_metered'){assert.equal(args.p_project,mission.project_id);return covered;}
+  if(name==='project_org_plan_corrections')return{failed:0,allowed:2};
   if(name==='checkpoint_mission_repository_reading'){if(savedNull)return null;reading??=structuredClone(args.p_reading);return structuredClone(reading);}
   if(name==='commit_mission_work'){commits.push(args);return true;}throw Error('Unexpected rpc '+name);};
  const readMission=async wanted=>{missionsRead.push(wanted);return wanted===mission.id?{mission,jobs}:earlier.find(saved=>saved.mission.id===wanted);};
@@ -259,6 +260,17 @@ test('a large plan with many findings keeps every finding, and only the reading 
  assert.ok(call.input.length>70000,'the case is as large as it means to be');
  assert.equal(JSON.stringify(seen).match(/Finding \d+: f{3500}/g).length>=12,true);
  assert.equal(seen.projectEvidence.repositoryReading.files.find(f=>f.path==='app/board/page.tsx').truncated,false);
+});
+test('a correction reads the files of the version it corrects and those its review names, and nobody chooses them again',async()=>{
+ const named='lib/other/part-7.ts: its export is missing.',first=world({failure:named,advice:named,answers:[{paths:['app/board/page.tsx'],find:[],complete:true}]});
+ await first.run('compose');assert.equal(first.questions.length,1,'one choice, because its chooser said that it is complete');await first.run('review');
+ const [compose,review]=first.jobs,ids=job=>({sourceJobId:job.id,sourceMissionId:first.mission.id});
+ const evidence={planRevision:true,savedSpecificationCheckpoint:{...ids(compose),status:'revise'},specificationRecovery:{priorReviews:[ids(review)],diagnostics:[]}};
+ const next=(more={})=>{const w=world({earlier:[first],earlierReadings:{[first.mission.id]:first.reading()},evidence,...more});w.mission.project_id=first.mission.project_id;w.plan.requirements=['The opponent plans two moves ahead'];return w;};
+ const same=next();await same.run('compose');
+ assert.equal(same.questions.length,0);assert.deepEqual(same.reading().files.map(f=>f.path),['app/board/page.tsx','lib/other/part-7.ts']);
+ const asked=next({objective:'Upgrade the live board so that two people can play.'});await asked.run('compose');
+ assert.equal(asked.questions.length,2,'new words of the owner can need other files');
 });
 test('the next version of a large plan keeps the source, the plan and the newest review, however many reviews came before',async()=>{
  const earlier=world(),large=(plan,mark)=>{plan.requirements=Array.from({length:30},(_,i)=>`Requirement ${i} ${mark} `+'q'.repeat(470));plan.milestones[0].instruction='Change chooseOpponentMove '+'m'.repeat(3400);};

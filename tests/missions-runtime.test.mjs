@@ -198,7 +198,7 @@ test('a choice of source files is a short structured answer in any step, never a
    assert.equal((await f.call({mission:m,job:j},'Choose files','{"files":{}}','none','source_selection')).text,answer);
    const request=f.ledger[0];assert.equal(f.count(),1);assert.equal(f.rpcs.includes('checkpoint_mission_specification_draft'),false,'it is not saved as a draft');
    assert.equal(request.text.format.name,'mission_review_source_selection');assert.equal(request.text.format.strict,true);
-   assert.deepEqual(request.text.format.schema.required,['paths','find']);
+   assert.deepEqual(request.text.format.schema.required,['paths','find','complete']);
    assert.ok(request.max_output_tokens<=6000);assert.doesNotMatch(request.instructions,/COMPACT SERIALIZATION|GAME SPECIFICATION/i,kind+' '+role);
   }
  }finally{if(prior===undefined)delete process.env.OPENAI_API_KEY;else process.env.OPENAI_API_KEY=prior;}

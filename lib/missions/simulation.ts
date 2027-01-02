@@ -12,7 +12,7 @@ import {parseJSON} from './types';
 // is measured by it.
 type Row=Record<string,unknown>;
 const isRow=(value:unknown):value is Row=>value!==null&&typeof value==='object'&&!Array.isArray(value);
-export const SIMULATION_LIMIT={program:10_000,output:6_000,seconds:20,memory:96*1024*1024,runs:8} as const;
+export const SIMULATION_LIMIT={program:10_000,output:6_000,seconds:20,memory:96*1024*1024,runs:4} as const;
 
 export type SimulationRun={output:string;value?:string;error?:string;defines:boolean;unavailable?:true};
 const SANDBOX=`
@@ -151,5 +151,6 @@ export const simulationEvidence=(record:unknown)=>isRow(record)&&typeof record.p
 
 export const SIMULATION_RULE=`
 SIMULATION: whatever in this specification a computation can decide is computed, not imagined: moves and states of a game, calculations, orderings, state machines, limits. The tool run_simulation runs your own deterministic JavaScript program in a sealed sandbox. print(...) shows text, and the global "specification" is the saved version, or null. There is no clock, randomness, file, network or module. Use it to work out the rules, to search for short scenarios that are possible from their real starting point, and to find the exact states and texts they expect.
+Runs are few and each one repeats this whole conversation: search for all scenarios in one program, and check all of them in the next.
 Before you answer, run a program that defines function check(specification) and call it with your proposed scenarios. It takes the complete specification with game.acceptance.scenarios, finalContract.scenarios and definitionOfDone.live, plays each scenario that a computation can decide step by step from its starting point, refuses every step that the rules do not allow, compares every expected state, text and pattern, and returns [{scenario:its id or name,ok:true|false,problem:"step 7: ..."}]. The application runs the last such program on exactly the specification you return, and again with expected results it has made wrong, which it must notice. All scenarios of kind model are checked; leave out one that nothing can compute, such as a sign-in or the answer of a real model.
 Write the rules in the program from the sources and requirements, never from the expected results of a scenario and never from existing or planned application code. The program is not part of the specification, and no requirement mentions it. An independent reviewer reads it. savedSimulation is your last program; it stays in use until you run another one that defines check.`;

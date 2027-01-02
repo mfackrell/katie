@@ -151,9 +151,9 @@ end $function$;
 
 do $changes$
 begin
- -- No standing rule and no release lifts this stop.
+ -- No standing rule and no release lifts this stop, nor the one of a plan whose corrections did not settle it.
  perform pg_temp.patch('public.project_hold_failure(uuid,uuid,text,jsonb)',$o$'stoppedDetail',case when p_task is not null then null$o$,
-  $n$'stoppedDetail',case when p_task is not null or p_impediment ? 'spendingCeiling' then null$n$);
+  $n$'stoppedDetail',case when p_task is not null or p_impediment ?| array['spendingCeiling','plan'] then null$n$);
  -- "Continue" is no amount.
  perform pg_temp.patch('public.project_retry_held_failure(uuid,uuid,uuid)',$o$or not coalesce(p.impediment ? 'heldFailure',false) then return null; end if;$o$,
   $n$or not coalesce(p.impediment ? 'heldFailure',false) or public.project_spending_hold(p.id,1) is not null then return null; end if;$n$);

@@ -35,17 +35,17 @@ test('the writer runs its programs, reads their answers with its own thought, an
  assert.equal(result.text,'{"edits":[]}');assert.equal(result.simulationProgram,program);assert.deepEqual([reserved,finished],[3,3],'every request is admitted and recorded');
  for(const body of bodies){assert.equal(body.tools[0].name,'run_simulation');assert.equal(body.tool_choice,'auto');assert.deepEqual(body.include,['reasoning.encrypted_content']);assert.ok(body.reasoning);assert.equal(body.store,false);}
  const second=bodies[1].input;assert.equal(second.at(-3).encrypted_content,'sealed');assert.equal(second.at(-2).type,'function_call');assert.equal(JSON.parse(second.at(-1).output).printed,'{"count":0}');
- assert.match(bodies[2].input.at(-1).output,/browser/);assert.equal(JSON.parse(bodies[2].input.at(-1).output).runsLeft,6);
+ assert.match(bodies[2].input.at(-1).output,/browser/);assert.equal(JSON.parse(bodies[2].input.at(-1).output).runsLeft,2);
  // Every request only adds to the one before it, so the provider can read the rest from its cache.
  for(const [i,body] of bodies.slice(1).entries()){assert.equal(body.instructions,bodies[i].instructions);assert.deepEqual(body.tools,bodies[i].tools);assert.deepEqual(body.input.slice(0,bodies[i].input.length),bodies[i].input);}
 });
 
 test('the runs are counted, and a step without time for another one writes its answer',async()=>{
- const many=await step('openai',[...Array.from({length:8},(_,i)=>runs('1',i)),body=>{assert.equal(body.tool_choice,'none');assert.match(body.input.at(-1).output,/"runsLeft":0,"next":"No further run/);return says('{"edits":[]}')();}]);
- assert.equal(many.result.text,'{"edits":[]}');assert.equal(many.bodies.length,9);assert.equal(many.result.simulationProgram,undefined);
+ const many=await step('openai',[...Array.from({length:4},(_,i)=>runs('1',i)),body=>{assert.equal(body.tool_choice,'none');assert.match(body.input.at(-1).output,/"runsLeft":0,"next":"No further run/);return says('{"edits":[]}')();}]);
+ assert.equal(many.result.text,'{"edits":[]}');assert.equal(many.bodies.length,5);assert.equal(many.result.simulationProgram,undefined);
  const late=await step('openai',[body=>{assert.equal(body.tool_choice,'none');assert.match(body.instructions,/No run of run_simulation is possible/);return says('{"edits":[]}')();}],{minutes:6});
  assert.equal(late.result.text,'{"edits":[]}');
- const endless=await step('openai',Array.from({length:12},(_,i)=>runs('1',i)));assert.match(endless.result.error.message,/without an answer/);assert.equal(endless.bodies.length,10);
+ const endless=await step('openai',Array.from({length:12},(_,i)=>runs('1',i)));assert.match(endless.result.error.message,/without an answer/);assert.equal(endless.bodies.length,6);
 });
 
 test('the other providers get the same tool in their own form',async()=>{

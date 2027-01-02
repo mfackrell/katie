@@ -109,7 +109,7 @@ async function advance(p: Project) {
       }
     }
     const finish = (action: string, data: Record<string, unknown> = {}) => projectRpc<boolean>('finish_work_project', { p_id: p.id, p_lease: p.lease, p_action: action, p_data: ['block','input'].includes(action) ? {...data, impediment: data.impediment ?? projectImpediment(p,String(data.detail??'Required evidence unavailable'))} : data });
-    // Where usage is only recorded (project_usage_metered), no figure below stops the project, and its plan is revised until it is approved.
+    // Where usage is only recorded (project_usage_metered), no figure below stops the project, and its plan is corrected from its saved versions (project_org_revise_plan).
     const isCovered=async()=>p.organization_version===1&&await projectRpc<boolean>('project_usage_metered',{p_project:p.id})===true;
     // A start or a plan that does not fit is a named stop with its numbers. It
     // is measured again before it is lifted.

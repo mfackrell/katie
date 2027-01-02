@@ -21,8 +21,8 @@ export function redactInspection(text:string){
   .replace(/((?:authorization|api[_-]?key|password|token|secret|credential|private[_-]?key)s?\s*:\s*(?:string|number|boolean|unknown|any)\s*=\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[^\s,;]+)/gi,'$1"[REDACTED]"')
   .replace(/((?:authorization|api[_-]?key|password|token|secret|credential|private[_-]?key)s?["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[^\s,;]+)/gi,(match,prefix:string)=>/:\s*$/.test(prefix)&&/^(?:string|number|boolean|unknown|any|never|object)(?=[)\];,=:{?]|$)/.test(match.slice(prefix.length))?match:prefix+'"[REDACTED]"');
 }
-/** What a chooser answers: complete paths, and words that occur in the source. */
-const selectionSchema=z.object({paths:z.array(z.string()),find:z.array(z.string()).nullish()});
+/** What a chooser answers: complete paths, words that occur in the source, and whether a second choice is needless. */
+const selectionSchema=z.object({paths:z.array(z.string()),find:z.array(z.string()).nullish(),complete:z.boolean().nullish()});
 /** A chosen path as the tree spells it. Nothing stays in it that PostgreSQL refuses in a JSON text. */
 const plainPath=(path:string)=>Buffer.from(path).toString().replace(/[\u0000"]/g,'').trim().replace(/^(?:\.?\/)+|\/+$/g,'');
 export type SourceRequest={
@@ -75,8 +75,8 @@ export async function readRepositorySource(request:SourceRequest){
   const failure=results.find(result=>result.status==='rejected');
   if(failure&&!sources.size)throw failure.reason;
  };
- let files:Array<{path:string;blobSha:string;sourceHash:string;url:string;totalLines:number}&ReturnType<typeof sourceExcerpt>>=[],find:string[]=[],leftOut=false,guessed=false;
- for(let round=1;round<=request.rounds&&(round===1||Date.now()<(request.until??Infinity));round++){
+ let files:Array<{path:string;blobSha:string;sourceHash:string;url:string;totalLines:number}&ReturnType<typeof sourceExcerpt>>=[],find:string[]=[],leftOut=false,guessed=false,enough=false;
+ for(let round=1;round<=request.rounds&&!enough&&(round===1||Date.now()<(request.until??Infinity));round++){
   const known={assignment:request.assignment,repository:binding.repository_full_name,sha,...(round>1?{alreadyRead:files.map(({path,totalLines,shownLines,excerpt})=>({path,totalLines,shownLines,excerpt}))}:{})};
   // Bound path metadata before any inference; no source text or credentials here.
   const manifest=sourceManifest(paths,request.assignment,Math.min(request.names??36000,request.questionLimit-JSON.stringify(known).length-2000));
@@ -85,9 +85,9 @@ export async function readRepositorySource(request:SourceRequest){
   const chosen:string[]=[];let words:string[]=[],answered=false,wrong:unknown;
   try{
    const answer=await request.choose(JSON.stringify({...known,files:manifest.files,
-    instruction:`files lists ${manifest.omittedDirectories?`the directories of this commit that are closest to the assignment, without ${manifest.omittedDirectories} others`:'the directories of this commit'}, each with the names of its files${leftOut?'; "(+N more)" counts names that are left out here and can still be chosen':''}. ${round===1?'Choose the source that decides the assignment':'alreadyRead is what the first choice showed. Choose what is still missing to decide the assignment: further files, or further words to find in the files already read'}. Return JSON only: {"paths":["path"],"find":["word"]}, with at most ${most} complete paths, the most important first, and at most 12 words or phrases exactly as the source spells them, such as a function, a route, a selector or a visible text. A long file is shown around these words and its declarations, so fewer files show more of each.${round===1?'':' Return empty lists when nothing is missing.'} No invented paths or commands.`}));
+    instruction:`files lists ${manifest.omittedDirectories?`the directories of this commit that are closest to the assignment, without ${manifest.omittedDirectories} others`:'the directories of this commit'}, each with the names of its files${leftOut?'; "(+N more)" counts names that are left out here and can still be chosen':''}. ${round===1?'Choose the source that decides the assignment':'alreadyRead is what the first choice showed. Choose what is still missing to decide the assignment: further files, or further words to find in the files already read'}. Return JSON only: {"paths":["path"],"find":["word"],"complete":true or false}, with at most ${most} complete paths, the most important first, and at most 12 words or phrases exactly as the source spells them, such as a function, a route, a selector or a visible text. A long file is shown around these words and its declarations, so fewer files show more of each.${round===1?' complete is true when these files certainly show all that the assignment builds on or changes, as for something new beside the existing source; otherwise you choose again with their excerpts.':' Return empty lists when nothing is missing.'} No invented paths or commands.`}));
    answered=true;
-   const selection=selectionSchema.parse(parseJSON(answer));words=selection.find??[];
+   const selection=selectionSchema.parse(parseJSON(answer));words=selection.find??[];enough=selection.complete===true;
    for(const path of new Set(selection.paths.map(plainPath)))if(all.has(path))chosen.push(path);else if(path)(mayExist(path)?unread:missing).add(path);
   }catch(error){
    // The next attempt asks a provider again that does not answer now. What a first round has read stays useful without a second one.
