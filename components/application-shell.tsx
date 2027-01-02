@@ -6,6 +6,7 @@ const destinations = [
   ["/", "Home", "⌂"],
   ["/conversations", "Conversations", "◌"],
   ["/developer", "Developer Orchestrator", "⌘"],
+  ["/intelligent-developer", "Intelligent Developer", "✦"],
   ["/work", "Work", "□"],
   ["/specialists", "Specialists", "◇"],
   ["/settings", "Settings", "⚙"],

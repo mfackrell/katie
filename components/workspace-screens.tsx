@@ -10,6 +10,7 @@ import { DeleteConfirmationDialog } from "@/components/delete-confirmation-dialo
 import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { PendingMissionApprovals } from "@/components/pending-mission-approvals";
+import { IntelligentDeveloperAttention } from "@/components/intelligent-developer-projects";
 import {
   useSavedState,
   type UIState,
@@ -229,6 +230,7 @@ export function HomeScreen() {
         />
         <LifecycleOwnerApproval onCommitted={()=>{void work.refresh()}} />
         <PendingMissionApprovals />
+        <IntelligentDeveloperAttention />
         {work.loading ? (
           <p className="py-6 text-zinc-400">Checking current work…</p>
         ) : !attention.length && !work.error && !work.data?.warnings.length ? (

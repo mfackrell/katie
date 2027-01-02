@@ -1,2 +1,5 @@
 [functions.katie-runpod-result-webhook]
 verify_jwt = false
+
+[functions.intelligent-developer-records]
+verify_jwt = false
